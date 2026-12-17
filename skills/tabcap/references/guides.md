@@ -11,6 +11,7 @@ Task-first entry points: which commands a task needs, in what order, and the pit
 | `encrypted-site`: Read API responses the site encrypts | Bodies look like `{"code":0,"data":"<base64>"}` or bare base64 / hex: a decode plugin when the key is known, else observe the page's own decryption. |
 | `offline-replay`: Turn a recording into an offline replay, fixtures and a Python client | After a recording: test a scraper or a generated client against the recorded responses instead of the real site. |
 | `login-with-challenge`: Log in with stored credentials and hand challenges to the human | A login that may meet a slider, SMS, 2FA or verify page, or an image captcha. |
+| `paired-samples`: Collect paired samples of a challenge a page script answers with a cookie | A protection's page script computes a cookie from the challenge page: keep, per round, the page as served, the scripts it ran (eval'd ones too) and the cookie the browser sent, to compare with your own computation. |
 
 ## `first-look`: Open a page, see its controls and the APIs it calls
 
@@ -239,3 +240,38 @@ Watch:
 - `handoff wait --until-*` does not lift fetch stops (they need a decision) and refuses a stop-rule `waiting`.
 
 Read: [pools.md](pools.md), [recording.md](recording.md), [mcp.md](mcp.md)
+
+## `paired-samples`: Collect paired samples of a challenge a page script answers with a cookie
+
+When: A protection's page script computes a cookie from the challenge page: keep, per round, the page as served, the scripts it ran (eval'd ones too) and the cookie the browser sent, to compare with your own computation.
+
+```sh
+# 1. one recording per round; the challenge page and its script responses need their bodies (the answer names the bundle directory)
+tabcap net start --bodies api+script --session round1
+
+# 2. before the navigation: records every script the tab parses, also eval / new Function code that is no network response; tell the user first, the Debugger domain is on while it runs
+tabcap scripts start --session round1
+
+# 3. the challenge page loads, its script sets the cookie and reloads; check the landing page with a snapshot
+tabcap navigate https://example.com/ --session round1
+
+# 4. turn the debugger off right after the round
+tabcap scripts stop --session round1
+
+# 5. finish the recording
+tabcap net stop --session round1
+
+# 6. all rounds of all bundles: <n>/challenge.html, <n>/scripts/, <n>/cookies.json (value, first sender, set by the server or by a script), <n>/meta.json
+tabcap bundle export samples ./b1 ./b2 --cookie token --out ./samples
+```
+
+Watch:
+
+- A round needs the challenge to appear again: a new recording after the cookie expired or in a session whose browser context has no such cookie; whether to clear cookies is the user's decision, not yours.
+- Rounds across time windows (a value that rotates every few hours shows only then) are separate recordings: repeat the steps later and export all bundles together; the loop and its schedule are the caller's.
+- Every round sends real requests to the site: a host budget (config.json `budgets`) counts and refuses them like any other; never work around a `guard.budget`.
+- `scripts start` after the navigation only sees scripts still alive (`tabcap scripts save --out ./alive --session round1` says mode snapshot); code that ran once and was collected is gone.
+- The answer of `bundle export samples` has names, lengths and sha256 only; the files hold the recorded cookie values: never print, commit or share them.
+- Without `scripts start` the round still exports (meta.json `dynamicScripts: "not-recorded"`); nothing is parsed, run or compared, and tabcap ships no solver.
+
+Read: [trace-and-probes.md](trace-and-probes.md), [recording.md](recording.md)

@@ -18,6 +18,7 @@
 //   index.json                       {schema, cookies, rounds: [...]}
 //   <n>/challenge.<ext>              the document response body, as recorded
 //   <n>/scripts/<k>-<name>-<sha8>.js script responses the document loaded, then dynamic scripts
+//                                    (named by bundle/scripts.ts scriptFileName, docs/04 §60.1)
 //   <n>/cookies.json                 {cookies: {name: {value, firstSentBy, source}}, sentNames}
 //   <n>/meta.json                    where it all came from, hashes, the status after the challenge
 // Values: the files hold the recorded values (the caller chose the directory,
@@ -48,11 +49,11 @@ import { isRecord, str } from "../shared/json.ts";
 import { tsToIso } from "../shared/time.ts";
 import { writeFileAtomic } from "./manifest.ts";
 import type { BundleReader } from "./reader.ts";
+import { scriptFileName } from "./scripts.ts";
 import type { RawEvent, RequestEvent } from "./types.ts";
 
 export const SAMPLE_SCHEMA = "tabcap-sample/0";
 export const SAMPLES_INDEX_SCHEMA = "tabcap-samples/0";
-const MAX_NAME = 60;
 const COOKIE_NAME = /^[^\s=;,]{1,256}$/;
 
 export type SampleBundle = { dir: string; reader: Pick<BundleReader, "manifest" | "requests" | "byKind" | "readBlob"> };
@@ -110,29 +111,6 @@ export function parseCookieNames(values: readonly string[]): string[] {
   }
   if (out.length === 0) throw new TabcapError("usage", "missing --cookie <name>[,<name>…]", "Name the cookie(s) the page computes; `tabcap net show r-N` lists the cookies a request sent.");
   return out;
-}
-
-/**
- * `<k>-<name>-<sha256, 8 hex>.js` (docs/04 §60.1): the name is the URL's last
- * path segment, `eval` for a script without a URL; only [A-Za-z0-9._-], at
- * most 60 characters.
- */
-export function scriptFileName(k: number, url: string, hex: string): string {
-  let last = "";
-  if (url !== "") {
-    try {
-      last = new URL(url).pathname.split("/").filter((s) => s !== "").pop() ?? "";
-    } catch {
-      last = url.split(/[?#]/)[0]?.split("/").filter((s) => s !== "").pop() ?? "";
-    }
-  }
-  const name =
-    last
-      .replace(/[^A-Za-z0-9._-]+/g, "-")
-      .replace(/^[-.]+|[-.]+$/g, "")
-      .slice(0, MAX_NAME)
-      .replace(/[-.]+$/g, "") || (url === "" ? "eval" : "script");
-  return `${k}-${name}-${hex.slice(0, 8)}.js`;
 }
 
 function challengeExt(mime: string | null): string {

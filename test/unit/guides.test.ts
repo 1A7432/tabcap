@@ -79,8 +79,9 @@ function checkTabcap(cmd: string): string {
 const tabcapSpans = (line: string): string[] => [...line.matchAll(/`(tabcap [^`]+)`/g)].map((m) => m[1] ?? "");
 
 describe("the guide registry", () => {
-  test("five guides in the agreed order, unique kebab-case ids, one-line fields", () => {
-    expect(GUIDE_IDS).toEqual(["first-look", "scrape-through-browser", "encrypted-site", "offline-replay", "login-with-challenge"]);
+  // 1.3-E (docs/04 §62.2): `paired-samples` joins the five of 0.7-A, at the end.
+  test("six guides in the agreed order, unique kebab-case ids, one-line fields", () => {
+    expect(GUIDE_IDS).toEqual(["first-look", "scrape-through-browser", "encrypted-site", "offline-replay", "login-with-challenge", "paired-samples"]);
     for (const g of GUIDES) {
       expect(g.id).toMatch(/^[a-z]+(-[a-z]+)*$/);
       for (const line of [g.title, g.when, ...g.watch, ...g.steps.flatMap((s) => [s.cmd, s.why])]) {
@@ -207,8 +208,11 @@ describe("SKILL.md by task (0.7-A)", () => {
     const skill = readFileSync(join(ROOT, SKILL_DIR, "SKILL.md"), "utf8");
     const tasks = skill.split("\n## Tasks\n")[1]?.split("\n## ")[0] ?? "";
     const paras = tasks.split("\n").filter((l) => l.startsWith("**"));
-    expect(paras.length).toBe(GUIDES.length);
-    paras.forEach((p, i) => expect(p.endsWith(`\`tabcap guide ${GUIDE_IDS[i] ?? ""}\``)).toBe(true));
+    // 1.3-E: a guide with `inSkill: false` (diagnostics-group commands) is in `tabcap guide` and references/guides.md only.
+    const listed = GUIDES.filter((g) => g.inSkill !== false).map((g) => g.id);
+    expect(listed).toEqual(["first-look", "scrape-through-browser", "encrypted-site", "offline-replay", "login-with-challenge"]);
+    expect(paras.length).toBe(listed.length);
+    paras.forEach((p, i) => expect(p.endsWith(`\`tabcap guide ${listed[i] ?? ""}\``)).toBe(true));
     expect(skill).toContain("(references/guides.md)");
     expect(skill).not.toContain("## Record → analyse → replay");
     expect(skill).not.toContain("## If you know Chrome DevTools MCP");

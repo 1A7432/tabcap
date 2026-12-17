@@ -1797,6 +1797,7 @@ suspect 与窗口（D3）：finished 响应、无 `decoded` 视图、body 过 `f
 - 偏离（状态）：`status` 原来没有 `instrumentation` 字段：会话行在 trace 或 scripts 持有域时加 `instrumentation: ["debugger"]`，关着时**不出现**（不改关着时的回答形状）；`browser status` 加 `instrumentation`（任一会话持有时为 `["debugger"]`，否则 `[]`）与 `debugger`（持有的会话名）。trace 开着时也是 `"debugger"`，即「与 trace 同一个标法」。录制器的 `status().counts` 有 `scripts`；`manifest.counts` 不加（与 `signal` 一样），`bundle info` 的 `kinds` 里能看到。
 - 偏离（交接与录制）：交接等人期间解析的脚本只计数（`paused`），不存；那时的一次性 `scripts save` 拒绝（`waiting`）。`scripts start` 没在录制时报 `not-found`（提案「需要录制」）；录制停了再开新录制，scripts 写进新的那份；没有录制的那段只计数（`unrecorded`）。
 - 【实测】反调试耗时（s86，200 次 `debugger;`，`v13c` 三次运行）：不开 0–0.1 ms；只开 scripts 0–0.1 ms；trace + scripts 约 22–30 ms（tracer 每次 resume 一个来回）；trace 停后只剩 scripts 0–0.1 ms。页面仍可能用别的办法察觉域开着【推断】。
+- 合并后的修正（主循环，12-17）：认领按世界区分。tabcap 用 `Page.addScriptToEvaluateOnNewDocument` 注入的脚本在每个新的隔离世界里解析，URL 为空、没有调用栈、背后没有命令；主世界的求值在途时它会拿走那条认领，求值自己的脚本于是被记成页面的动态脚本【实测：s88 连录 12 轮有 2–3 轮多出一条 `({href: location.href, …})`，即 `navigate` 的落地探测；调试日志里是一条隔离世界脚本先到】。现在隔离世界的脚本只拿「指明了上下文 / 对象 / 调用帧」的命令的认领，主世界命令的认领只给默认世界的脚本；修正后连录 36 轮没有再出现【实测】。单测 `scripts`。
 
 ## 61. 1.3-D 按主机的请求预算 `budgets`（12-17 作者定「做」；已在分支 `1.3-d-budgets` 实现，待作者审；字段与细节按实现定案，偏离见 §61.5）
 
@@ -1887,6 +1888,8 @@ suspect 与窗口（D3）：finished 响应、无 `decoded` 视图、body 过 `f
 ### 62.2 guide
 
 `tabcap guide paired-samples`：按顺序的命令（上面那一轮）、要在 `navigate` 之前 `scripts start`、每轮之间怎么让挑战重新出现（新会话 / 等 cookie 过期；清 cookie 由调用者决定）、配了 §61 预算时会被它拦、之后用 `bundle export samples` 汇总。
+
+- 按实现定的：这份 guide 只在 `tabcap guide` 与 `references/guides.md` 里，**不进 SKILL.md 的 Tasks**（`Guide.inSkill: false`）。原因有两个：`scripts` 属于诊断组，按 §60.4 不进 SKILL.md 本体；SKILL.md 有 8 KB 上限，加一行就超【实测：8379 字节】。0.7-A 定的五份 guide 与它们在 SKILL.md 里的顺序不变。
 
 ### 62.3 不做
 

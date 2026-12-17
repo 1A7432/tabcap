@@ -22,7 +22,7 @@ The CLI applies these to the envelope's `data` after the command ran, in this or
 
 ### `tabcap guide`
 
-task recipes, start here: no id lists them (id, title, when to use it); with an id, the commands in order with why, the pitfalls (implicit state too) and the references to read. Guides: first-look, scrape-through-browser, encrypted-site, offline-replay, login-with-challenge
+task recipes, start here: no id lists them (id, title, when to use it); with an id, the commands in order with why, the pitfalls (implicit state too) and the references to read. Guides: first-look, scrape-through-browser, encrypted-site, offline-replay, login-with-challenge, paired-samples
 
 ```
 tabcap guide [<id>] [--text]

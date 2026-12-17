@@ -23,6 +23,8 @@ export type Guide = {
   title: string;
   /** One line: when to use this guide. */
   when: string;
+  /** false: not a line of SKILL.md's Tasks section (its commands are in the diagnostics group, which stays out of SKILL.md; 1.3-E). */
+  inSkill?: false;
   /** 5–10 steps in order. */
   steps: GuideStep[];
   /** One-line pitfalls, implicit state included. */
@@ -178,6 +180,29 @@ export const GUIDES: readonly Guide[] = [
       "`handoff wait --until-*` does not lift fetch stops (they need a decision) and refuses a stop-rule `waiting`.",
     ],
     read: ["references/pools.md", "references/recording.md", "references/mcp.md"],
+  },
+  {
+    id: "paired-samples",
+    inSkill: false,
+    title: "Collect paired samples of a challenge a page script answers with a cookie",
+    when: "A protection's page script computes a cookie from the challenge page: keep, per round, the page as served, the scripts it ran (eval'd ones too) and the cookie the browser sent, to compare with your own computation.",
+    steps: [
+      { cmd: "tabcap net start --bodies api+script --session round1", why: "one recording per round; the challenge page and its script responses need their bodies (the answer names the bundle directory)" },
+      { cmd: "tabcap scripts start --session round1", why: "before the navigation: records every script the tab parses, also eval / new Function code that is no network response; tell the user first, the Debugger domain is on while it runs" },
+      { cmd: "tabcap navigate https://example.com/ --session round1", why: "the challenge page loads, its script sets the cookie and reloads; check the landing page with a snapshot" },
+      { cmd: "tabcap scripts stop --session round1", why: "turn the debugger off right after the round" },
+      { cmd: "tabcap net stop --session round1", why: "finish the recording" },
+      { cmd: "tabcap bundle export samples ./b1 ./b2 --cookie token --out ./samples", why: "all rounds of all bundles: <n>/challenge.html, <n>/scripts/, <n>/cookies.json (value, first sender, set by the server or by a script), <n>/meta.json" },
+    ],
+    watch: [
+      "A round needs the challenge to appear again: a new recording after the cookie expired or in a session whose browser context has no such cookie; whether to clear cookies is the user's decision, not yours.",
+      "Rounds across time windows (a value that rotates every few hours shows only then) are separate recordings: repeat the steps later and export all bundles together; the loop and its schedule are the caller's.",
+      "Every round sends real requests to the site: a host budget (config.json `budgets`) counts and refuses them like any other; never work around a `guard.budget`.",
+      "`scripts start` after the navigation only sees scripts still alive (`tabcap scripts save --out ./alive --session round1` says mode snapshot); code that ran once and was collected is gone.",
+      "The answer of `bundle export samples` has names, lengths and sha256 only; the files hold the recorded cookie values: never print, commit or share them.",
+      "Without `scripts start` the round still exports (meta.json `dynamicScripts: \"not-recorded\"`); nothing is parsed, run or compared, and tabcap ships no solver.",
+    ],
+    read: ["references/trace-and-probes.md", "references/recording.md"],
   },
 ];
 
