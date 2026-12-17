@@ -10,6 +10,7 @@ import { checkSiteName, type Store } from "../store/db.ts";
 import type { Transport } from "../transport/types.ts";
 import { checkSessionName, optBool, optStr, reqStr, type Args } from "./args.ts";
 import { stopTrace } from "./trace.ts";
+import { stopScripts } from "./scripts.ts";
 import { changeField } from "./drift.ts";
 import type { Tab, TabChange } from "../browser/targets.ts";
 
@@ -247,6 +248,7 @@ export async function sessionStop(d: Daemon, a: Args): Promise<unknown> {
   let bundle: string | null = null;
   // Trace mode ends with the session; what it saw goes into the recording first.
   await stopTrace(d, name, "session stop");
+  await stopScripts(d, name, "session stop");
   const r = d.recorders.get(name);
   if (r !== undefined) {
     bundle = (await r.stop()).dir;

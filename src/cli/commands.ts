@@ -1021,6 +1021,54 @@ export const COMMANDS: CommandSpec[] = [
     action: "trace.list",
   },
   {
+    path: ["scripts", "start"],
+    pos: [],
+    flags: [SESSION],
+    summary:
+      "record every script the session's tabs, frames and workers parse from now on (eval, new Function, inline, //# sourceURL code included) as `script` events with the source in the recording (needs net start; start it before navigate to get the page's first scripts); turns the debugger on: page `debugger;` statements are skipped (or resumed by trace mode), the timing is observable; stores only what the browser ran, changes nothing; at most 2000 scripts, then counted as dropped",
+    example: "tabcap scripts start",
+    action: "scripts.start",
+  },
+  {
+    path: ["scripts", "stop"],
+    pos: [],
+    flags: [SESSION],
+    summary: "end scripts mode: the debugger off (unless trace mode still uses it), the sources in flight written first; answers the counts (recorded, dropped, gone, not recorded because tabcap's own or while waiting)",
+    example: "tabcap scripts stop",
+    action: "scripts.stop",
+  },
+  {
+    path: ["scripts", "list"],
+    pos: [],
+    flags: [
+      SESSION,
+      { flag: "--dynamic", key: "dynamic", kind: "bool", help: "only dynamic scripts: no URL (eval, new Function) or a //# sourceURL name" },
+      { flag: "--url", key: "url", kind: "string", help: "only scripts whose URL contains this text", metavar: "text" },
+      { flag: "--tab", key: "tab", kind: "string", help: "only this tab's scripts (bundle tab id, e.g. t1)", metavar: "t1" },
+      REVEAL,
+    ],
+    summary: "the scripts in the session's recording: {id, tab, frame, nav, context, url, dynamic, parsedBy (where eval / new Function was called, 0-based), language, length, sha256}; while scripts mode is on also dropped / pending",
+    example: "tabcap scripts list --dynamic",
+    action: "scripts.list",
+  },
+  {
+    path: ["scripts", "save"],
+    pos: [],
+    flags: [
+      SESSION,
+      { flag: "--out", key: "out", kind: "string", help: "directory to write (must not exist or be empty): <n>-<name>-<sha256 8>.js per distinct source and index.json (the list rows + file)", required: true, metavar: "dir" },
+      { flag: "--dynamic", key: "dynamic", kind: "bool", help: "only dynamic scripts" },
+      { flag: "--url", key: "url", kind: "string", help: "only scripts whose URL contains this text", metavar: "text" },
+      { flag: "--tab", key: "tab", kind: "string", help: "only this tab", metavar: "t1" },
+      REVEAL,
+    ],
+    summary:
+      "write the scripts' sources to files (known secret values replaced): while scripts mode is on, everything recorded (mode recorded); without it a one-off snapshot of the scripts still alive in the session's tabs (mode snapshot: the debugger is on only meanwhile, code already dropped is gone, no recording needed)",
+    example: "tabcap scripts save --out ./scripts --dynamic",
+    action: "scripts.save",
+    localPaths: ["out"],
+  },
+  {
     path: ["fingerprint", "probe"],
     pos: [],
     flags: [
@@ -1522,7 +1570,7 @@ export const COMMAND_GROUPS: ReadonlyArray<{ id: string; title: string; test: (c
   { id: "network", title: "Network recording", test: (c) => c.path[0] === "net" || c.path[0] === "download" || c.path[0] === "where" || c.path[0] === "recon" || c.path[0] === "fetch" },
   { id: "handoff", title: "Handoff and challenge handlers", test: (c) => ["handoff", "plugin", "guard"].includes(c.path[0] ?? "") },
   { id: "offline", title: "Offline: bundles, analysis, replay", test: (c) => ["bundle", "analyze", "replay", "schema"].includes(c.path[0] ?? "") },
-  { id: "diagnostics", title: "Diagnostics (optional)", test: (c) => ["trace", "fingerprint", "wire"].includes(c.path[0] ?? ""), last: true },
+  { id: "diagnostics", title: "Diagnostics (optional)", test: (c) => ["trace", "scripts", "fingerprint", "wire"].includes(c.path[0] ?? ""), last: true },
 ];
 
 /** The id of the group that collects commands no group claims. */

@@ -66,6 +66,8 @@ export type StatusSession = {
   reason: string | null;
   screenshot: string | null;
   trace: StatusTrace;
+  /** 1.3-C (docs/04 §60.3): instrumentation on in the session's tabs — "debugger" while trace mode or `tabcap scripts` holds the Debugger domain. */
+  instrumentation?: string[];
   guardStops: StatusGuardStop[];
   /** 0.8-A: protection families identified on the current tab's page (≥ 50, cached per navigation; docs/04 §41.3). */
   protection: string[];
@@ -255,6 +257,13 @@ function tabSiteOf(d: Daemon, url: string | null): string | null {
   return siteOf(d.store.listSites(), null, u).site;
 }
 
+/** 1.3-C: the session holds the Debugger domain (trace mode or `tabcap scripts`). */
+export function debuggerOn(d: Daemon, session: string): boolean {
+  const tr = d.tracers.get(session);
+  const w = d.scripts.get(session);
+  return (tr !== undefined && !tr.stoppedNow) || (w !== undefined && !w.stoppedNow);
+}
+
 /** The status answer from the daemon's objects; `daemon` is the process part main.ts knows. */
 export function statusOf(d: Daemon, daemon: StatusDaemon): StatusAnswer {
   const b = d.browser;
@@ -263,7 +272,7 @@ export function statusOf(d: Daemon, daemon: StatusDaemon): StatusAnswer {
     if (!names.includes(n)) names.push(n);
   };
   if (b !== null) for (const n of b.tabs.sessions.keys()) add(n);
-  const extra = new Set<string>([...d.recorders.keys(), ...d.tracers.keys(), ...d.sites.keys(), ...d.guard.all().filter((h) => h.state === "waiting").map((h) => h.session), ...d.guard.allFetchStops().map((s) => s.session)]);
+  const extra = new Set<string>([...d.recorders.keys(), ...d.tracers.keys(), ...d.scripts.keys(), ...d.sites.keys(), ...d.guard.all().filter((h) => h.state === "waiting").map((h) => h.session), ...d.guard.allFetchStops().map((s) => s.session)]);
   for (const n of [...extra].sort()) add(n);
   const stops = d.guard.allFetchStops();
   // docs/04 §8.3: URLs shown with sensitive query parameters redacted (status has no --reveal)
@@ -294,6 +303,7 @@ export function statusOf(d: Daemon, daemon: StatusDaemon): StatusAnswer {
       reason: waiting ? h.reason : null,
       screenshot: waiting ? h.screenshot : null,
       trace: tr === undefined || tr.stoppedNow ? { state: "off", decode: false, weakRows: null } : { state: tr.paused ? "paused" : "on", decode: tr.observing, weakRows: tr.observing ? tr.weakRowCount : null },
+      ...(debuggerOn(d, name) ? { instrumentation: ["debugger"] } : {}),
       guardStops: stops
         .filter((s) => s.session === name || (hostSite !== null && s.site === hostSite) || (waiting && h.site !== null && s.site === h.site))
         .map((s) => ({ site: s.site, rule: s.rule, since: s.since, reason: s.reason, by: s.session, request: s.request })),

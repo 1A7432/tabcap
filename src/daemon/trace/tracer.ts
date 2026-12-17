@@ -27,6 +27,9 @@
 //   frames are tabcap's own scripts or isolated-world scripts are not recorded
 //   (measured 0.4-F e2e: the value read of getTimezoneOffset paused);
 // - while the session waits for the human: `Debugger.setSkipAllPauses`.
+// 1.3-C: the domain is held through the DebuggerHub (browser/debugger.ts), shared
+// with `tabcap scripts`: enable / disable and skip go through it; the tracer is
+// the pause handler (it resumes every pause, a page `debugger;` statement too).
 // Known gaps: reads issued after a navigation has started are not recorded
 // (the old document no longer pauses); Service / Shared Workers are not traced.
 
@@ -36,6 +39,7 @@ import type { TraceMode } from "../../bundle/types.ts";
 import type { Recorder } from "../capture/recorder.ts";
 import type { Tab, Tabs } from "../browser/targets.ts";
 import type { AttachedTarget, CdpEvent, Transport } from "../transport/types.ts";
+import { DebuggerHub } from "../browser/debugger.ts";
 import { classifyPause, signalFields, TraceBook, type Aggregate, type BpInfo, type DocRef, type DocSummary, type PauseFrame, type ScriptInfo, type TraceLimits } from "./aggregate.ts";
 import { hashBulkData, INSTRUMENTATION_EVENTS, notRecorded, resolverExpression, SCRIPT_FIRST_STATEMENT, VALUE_INLINE_MAX, valueExpression, type SignalList } from "./signals.ts";
 import { addBounded, Armed, attribute, consoleSites, dropRawBody, evidenceFrames, frameScriptId, GRACE_MS, heldVerdict, heldWaits, HOLD_MAX, HOLD_MS, jsonParseLogpoint, passHeld, OBJECT_PROBES, observeRow, OBSERVE_VERSION, PAGE_BY, pauseSite, plaintextOf, PLAINTEXT_CAP, PLAINTEXT_MIN, rawBodyExcluded, SCOPE_FRAMES, SCOPE_PROPS, SCOPE_STRING_MIN, settleOutcome, decodeBlock, sha256Text, SINKS, suspectOf, suspectShas, SUSPECT_WINDOW_MS, takeLogged, TEXT_DECODER_CONDITION, utf8Bytes, type LoggedPlain, type PageEvidence, type PlainCandidate, type Settling, type SinkName } from "./observe.ts";
@@ -117,6 +121,8 @@ export type TracerOptions = {
   /** 0.6-L2: register the observe log-point marker so the recorder's console
    * capture drops the plaintext it carries; returns an unregister callback. */
   suppressConsole?: (marker: string) => () => void;
+  /** 1.3-C: the browser's Debugger domain owner (shared with `tabcap scripts`); absent: a private one. */
+  debuggers?: DebuggerHub;
 };
 
 export class Tracer {
@@ -128,6 +134,8 @@ export class Tracer {
   private readonly tabs: Tabs;
   private readonly opts: TracerOptions;
   private readonly book: TraceBook;
+  private readonly hub: DebuggerHub;
+  private readonly ownHub: boolean;
   private readonly clock = new MonoClock();
   private sessions = new Map<string, Sess>();
   private docs = new Map<string, DocRef>();
@@ -234,6 +242,8 @@ export class Tracer {
     this.limits = o.limits;
     this.paused = o.paused;
     this.book = new TraceBook(o.limits);
+    this.ownHub = o.debuggers === undefined;
+    this.hub = o.debuggers ?? new DebuggerHub(o.t);
     // 0.6-L2: a random marker the log-point carries; the recorder's console
     // capture drops its messages so the plaintext never reaches `console list`.
     this.nonce = o.decode ? `tabcap-observe-${crypto.randomUUID()}` : "";
@@ -315,11 +325,14 @@ export class Tracer {
     };
     this.sessions.set(sid, st);
     try {
-      await this.t.send("Debugger.enable", {}, sid, CMD_MS);
+      // 1.3-C: skip (while paused) goes out before the enable, through the hub.
+      const got = await this.hub.acquire(sid, "trace", { handlesPauses: true, skip: this.paused });
+      // The domain was already on (`tabcap scripts`): take its live scripts as a
+      // fresh enable would have replayed them.
+      for (const params of got.known) this.onEvent({ method: "Debugger.scriptParsed", params, sessionId: sid });
       if (type !== "worker") {
         for (const name of this.instrumentation()) await this.t.send("EventBreakpoints.setInstrumentationBreakpoint", { eventName: name }, sid, CMD_MS);
       }
-      if (this.paused) await this.t.send("Debugger.setSkipAllPauses", { skip: true }, sid, CMD_MS);
       // Workers are installed while they wait for the debugger (before their first
       // statement); running documents at trace start get their breakpoints now.
       // 0.6-L: `install` brings the observe sinks too — a sink breakpoint
@@ -1291,7 +1304,7 @@ export class Tracer {
     if (on) this.pendingPlain.clear();
     const rec = this.opts.recorder();
     rec?.event("note", { text: on ? `trace paused: ${TRACE_PAUSED_NOTE}` : "trace resumed: the handoff ended (Debugger.setSkipAllPauses false)", refs: [] });
-    await Promise.all([...this.sessions.values()].map((st) => this.t.send("Debugger.setSkipAllPauses", { skip: on }, st.sid, CMD_MS).catch(() => undefined)));
+    await Promise.all([...this.sessions.values()].map((st) => this.hub.setSkip(st.sid, "trace", on).catch(() => undefined)));
     // Documents that loaded meanwhile skipped their scriptFirstStatement pause.
     if (!on) await Promise.all([...this.sessions.values()].map((st) => this.install(st, null).catch(() => undefined)));
   }
@@ -1307,9 +1320,11 @@ export class Tracer {
         const send = (m: string, p: Record<string, unknown> = {}) => this.t.send(m, p, st.sid, CMD_MS).catch(() => undefined);
         await Promise.all([...[...st.bps.keys(), ...st.sinkBps.keys()]].map((id) => send("Debugger.removeBreakpoint", { breakpointId: id })));
         if (st.type !== "worker") for (const name of this.instrumentation()) await send("EventBreakpoints.removeInstrumentationBreakpoint", { eventName: name });
-        await send("Debugger.disable");
+        // 1.3-C: the hub disables the domain unless `tabcap scripts` still holds it.
+        await this.hub.release(st.sid, "trace").catch(() => undefined);
       }),
     );
+    if (this.ownHub) this.hub.dispose();
     const rec = this.opts.recorder();
     const keys = this.book.docKeys();
     // 0.6-L: the observe sinks down with the API breakpoints.

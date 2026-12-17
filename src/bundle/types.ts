@@ -328,6 +328,34 @@ export type SignalFields = {
   value?: unknown;
 };
 
+/** Where a dynamic script was compiled from: the top frame of `scriptParsed.stackTrace` (0-based line / col as CDP gives them). */
+export type ScriptParsedBy = { url: string; line: number; col: number };
+
+/**
+ * docs/04 §4.1 / §60.2 `script` (1.3-C `tabcap scripts`): one script a tab
+ * parsed (page, frame or worker; `eval` / `new Function` included), its
+ * source in a blob. `blob` / `sha256` / `length` are null when the source was
+ * not stored (a WebAssembly module, or the script was gone before it was
+ * read: `sourceMissing`). `length` is the UTF-8 byte length of the whole
+ * source; with `truncated` the blob holds its first 16 MiB and `sha256` is
+ * the blob's. `nav` is the tab's nav epoch when the `scriptParsed` was handled.
+ */
+export type ScriptFields = {
+  frame: string | null;
+  nav: string | null;
+  context: "page" | "worker" | "isolated";
+  scriptId: string;
+  url: string;
+  dynamic: boolean;
+  parsedBy: ScriptParsedBy | null;
+  language: "javascript" | "wasm";
+  length: number | null;
+  sha256: string | null;
+  blob: string | null;
+  truncated: boolean;
+  sourceMissing?: "gone";
+};
+
 // ---------------------------------------------------------------- §5.1 request
 
 /** Lowercase header names; repeated headers as arrays; no ":" pseudo headers. */
@@ -692,6 +720,7 @@ export type EventFields = {
   finding: FindingFields;
   note: NoteFields;
   signal: SignalFields;
+  script: ScriptFields;
   handoff: HandoffFields;
   confirm: ConfirmFields;
   guard: GuardFields;
@@ -727,6 +756,7 @@ export type StateEvent = EventOf<"state">;
 export type FindingEvent = EventOf<"finding">;
 export type NoteEvent = EventOf<"note">;
 export type SignalEvent = EventOf<"signal">;
+export type ScriptEvent = EventOf<"script">;
 export type HandoffEvent = EventOf<"handoff">;
 export type ConfirmEvent = EventOf<"confirm">;
 export type GuardEvent = EventOf<"guard">;

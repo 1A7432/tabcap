@@ -13,6 +13,7 @@ import { AutoAttacher } from "./attach.ts";
 import { CdpClient, CdpError } from "./cdp.ts";
 import { FrontGuard, type FrontStats } from "./front.ts";
 import { InputWindows } from "../inputwindows.ts";
+import { OwnScripts, SCRIPT_MAKING } from "../ownscripts.ts";
 import {
   activateApp,
   activateAppAsync,
@@ -74,6 +75,8 @@ export class DirectTransport implements Transport {
    * waits for the human? A window it opens is the human's and is not handed back (front.ts).
    */
   humanOpener: (targetId: string) => boolean = () => false;
+  /** 1.3-C (docs/04 §60.2): the scripts tabcap's own Runtime / Debugger evaluations compiled, per session. */
+  readonly ownScripts = new OwnScripts();
 
   private constructor(
     readonly cdp: CdpClient,
@@ -89,6 +92,10 @@ export class DirectTransport implements Transport {
     readonly frontGuard: FrontGuard,
   ) {
     this.closed = cdp.closed;
+    // 1.3-C: registered before any other listener of the transport, so a script is
+    // known as tabcap's own before `tabcap scripts` sees its scriptParsed.
+    cdp.on((e) => this.ownScripts.onEvent(e.method, e.params, e.sessionId));
+    attacher.onDetach((x) => this.ownScripts.forget(x.sessionId));
     // Page-opened windows / foreground tabs take the macOS foreground (front.ts).
     cdp.on((e) => {
       if (e.method !== "Target.targetCreated") return;
@@ -192,6 +199,10 @@ export class DirectTransport implements Transport {
       const w = this.inputWindows.begin(sessionId ?? "");
       this.cdpInputs++;
       return this.cdp.send(method, params, sessionId, timeoutMs).finally(() => this.inputWindows.end(w));
+    }
+    if (sessionId !== null && SCRIPT_MAKING.has(method)) {
+      const end = this.ownScripts.begin(sessionId, method);
+      return this.cdp.send(method, params, sessionId, timeoutMs).finally(end);
     }
     return this.cdp.send(method, params, sessionId, timeoutMs);
   }

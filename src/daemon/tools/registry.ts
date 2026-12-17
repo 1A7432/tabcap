@@ -100,6 +100,11 @@ export const TOOL_ACTIONS = {
   "trace.stop": row(),
   "trace.status": row(),
   "trace.list": row(),
+  // 1.3-C (docs/04 §60): the Debugger domain on the session's tabs; save without start is a one-off snapshot (refused itself while waiting)
+  "scripts.start": row(),
+  "scripts.stop": row(),
+  "scripts.list": row(),
+  "scripts.save": row(),
   // fingerprint probe (0.4-G) opens and navigates a tab of the session like tab new
   "fingerprint.probe": pageOnly(),
   // wire profile / probe (0.4-W2) do the same (owner 10-21: they wait like fingerprint probe)

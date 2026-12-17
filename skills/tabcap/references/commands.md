@@ -1682,6 +1682,61 @@ Example: `tabcap trace list --api Navigator.prototype.userAgent`
 | `--text` |  | print a text report instead of JSON |
 | `--reveal` |  | print sensitive header values, cookie values and sensitive-named query / body fields as recorded instead of <redacted:name> (only when the human asks; store secrets stay <secret:…>) |
 
+### `tabcap scripts start`
+
+record every script the session's tabs, frames and workers parse from now on (eval, new Function, inline, //# sourceURL code included) as `script` events with the source in the recording (needs net start; start it before navigate to get the page's first scripts); turns the debugger on: page `debugger;` statements are skipped (or resumed by trace mode), the timing is observable; stores only what the browser ran, changes nothing; at most 2000 scripts, then counted as dropped
+
+```
+tabcap scripts start [--session name]
+```
+
+Example: `tabcap scripts start`
+
+### `tabcap scripts stop`
+
+end scripts mode: the debugger off (unless trace mode still uses it), the sources in flight written first; answers the counts (recorded, dropped, gone, not recorded because tabcap's own or while waiting)
+
+```
+tabcap scripts stop [--session name]
+```
+
+Example: `tabcap scripts stop`
+
+### `tabcap scripts list`
+
+the scripts in the session's recording: {id, tab, frame, nav, context, url, dynamic, parsedBy (where eval / new Function was called, 0-based), language, length, sha256}; while scripts mode is on also dropped / pending
+
+```
+tabcap scripts list [--session name] [--dynamic] [--url text] [--tab t1] [--reveal]
+```
+
+Example: `tabcap scripts list --dynamic`
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--dynamic` |  | only dynamic scripts: no URL (eval, new Function) or a //# sourceURL name |
+| `--url <text>` |  | only scripts whose URL contains this text |
+| `--tab <t1>` |  | only this tab's scripts (bundle tab id, e.g. t1) |
+| `--reveal` |  | print sensitive header values, cookie values and sensitive-named query / body fields as recorded instead of <redacted:name> (only when the human asks; store secrets stay <secret:…>) |
+
+### `tabcap scripts save`
+
+write the scripts' sources to files (known secret values replaced): while scripts mode is on, everything recorded (mode recorded); without it a one-off snapshot of the scripts still alive in the session's tabs (mode snapshot: the debugger is on only meanwhile, code already dropped is gone, no recording needed)
+
+```
+tabcap scripts save [--session name] --out <dir> [--dynamic] [--url text] [--tab t1] [--reveal]
+```
+
+Example: `tabcap scripts save --out ./scripts --dynamic`
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--out <dir>` |  | directory to write (must not exist or be empty): <n>-<name>-<sha256 8>.js per distinct source and index.json (the list rows + file) (required) |
+| `--dynamic` |  | only dynamic scripts |
+| `--url <text>` |  | only scripts whose URL contains this text |
+| `--tab <t1>` |  | only this tab |
+| `--reveal` |  | print sensitive header values, cookie values and sensitive-named query / body fields as recorded instead of <redacted:name> (only when the human asks; store secrets stay <secret:…>) |
+
 ### `tabcap fingerprint probe`
 
 the values this browser presents for a fixed signal list (navigator, UA client hints, screen, time zone, canvas / audio hashes, WebGL, voices, fonts, permissions, media queries): the probe page in a new background tab, closed afterwards; while recording, a `state` env event in the bundle. Read-only

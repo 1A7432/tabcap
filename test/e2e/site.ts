@@ -3402,3 +3402,74 @@ export function startBudgetSite(): BudgetSite {
   });
   return { origin: `http://127.0.0.1:${server.port}`, hits, stop: () => server.stop(true) };
 }
+
+// ---------------------------------------------------------------- s86 dynamic-scripts (docs/04 §60, docs/05 s86)
+// One page whose external script runs three pieces of code it builds per
+// request: `eval` of a piece that leaves a function on `window`
+// (S86_INNER_<nonce>), `new Function` of a body run once and dropped
+// (S86_FN_<nonce>), and `eval` of a piece named by `//# sourceURL=s86-named.js`.
+// The page also has an inline script, a dedicated worker (/s86/worker.js,
+// which `eval`s S86_WORKER_<its own nonce>, recorded in `workers`), a button 「反调试」 (200 `debugger;`
+// statements in a loop; the elapsed ms written into #s86-ms, the run count
+// into data-runs) and a button 「读信号」 (reads navigator.userAgent, for
+// trace mode). The range records every piece it issued (`issued`) and the
+// bytes of each static script it served (`served`): the oracle.
+// `new Function(body)` compiles the source text ECMAScript's
+// CreateDynamicFunction defines — "function anonymous(\n) {\n" + body + "\n}"
+// (ECMA-262 §20.2.1.1.1, empty parameter list) — which V8 reports wrapped in
+// parentheses (measured CfT 157, 1.3-C spike): `fnSource`.
+export type S86Issue = { nonce: string; inner: string; fnBody: string; fnSource: string; named: string };
+/** `workers`: the piece each /s86/worker.js response evals (its own nonce). */
+export type ScriptsSite = { origin: string; issued: S86Issue[]; workers: string[]; served: Map<string, string>; inline: string; stop: () => void };
+
+export const S86_INLINE = `window.s86inline = "S86_INLINE";
+document.getElementById("s86-anti").addEventListener("click", () => {
+  const t0 = performance.now();
+  for (let i = 0; i < 200; i++) { debugger; }
+  const el = document.getElementById("s86-ms");
+  el.textContent = String(performance.now() - t0);
+  el.dataset.runs = String(Number(el.dataset.runs || "0") + 1);
+});
+document.getElementById("s86-sig").addEventListener("click", () => {
+  window.__s86ua = navigator.userAgent.length;
+  document.getElementById("s86-ms").dataset.sig = String(Number(document.getElementById("s86-ms").dataset.sig || "0") + 1);
+});
+window.s86w = new Worker("/s86/worker.js");
+`;
+
+export function startScriptsSite(): ScriptsSite {
+  const issued: S86Issue[] = [];
+  const workers: string[] = [];
+  const served = new Map<string, string>(); // path -> body of the latest response
+  const page = `<!doctype html><meta charset=utf-8><title>s86 dynamic scripts</title>
+<button id=s86-anti>反调试</button> <button id=s86-sig>读信号</button> <span id=s86-ms data-runs=0></span>
+<script>${S86_INLINE}</script>
+<script src="/s86/outer.js"></script>`;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req) => {
+      const p = new URL(req.url).pathname;
+      const js = (body: string): Response => {
+        served.set(p, body);
+        return new Response(body, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" } });
+      };
+      if (p === "/s86") return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+      if (p === "/s86/outer.js") {
+        const nonce = createHash("sha256").update(`${Date.now()}-${Math.random()}`).digest("hex").slice(0, 12);
+        const inner = `window.s86keep = function () { return "S86_INNER_${nonce}"; };`;
+        const fnBody = `var s86fn = "S86_FN_${nonce}"; return s86fn.length;`;
+        const named = `var s86named = "S86_NAMED_${nonce}";\n//# sourceURL=s86-named.js`;
+        issued.push({ nonce, inner, fnBody, fnSource: `(function anonymous(\n) {\n${fnBody}\n})`, named });
+        return js(`eval(${JSON.stringify(inner)});\n(new Function(${JSON.stringify(fnBody)}))();\neval(${JSON.stringify(named)});\n`);
+      }
+      if (p === "/s86/worker.js") {
+        const w = `var s86w = "S86_WORKER_${createHash("sha256").update(`${Date.now()}-${Math.random()}`).digest("hex").slice(0, 12)}"; s86w.length`;
+        workers.push(w);
+        return js(`eval(${JSON.stringify(w)});\nself.onmessage = () => postMessage("ok");\n`);
+      }
+      return new Response("nf", { status: p === "/favicon.ico" ? 204 : 404 });
+    },
+  });
+  return { origin: `http://127.0.0.1:${server.port}`, issued, workers, served, inline: S86_INLINE, stop: () => server.stop(true) };
+}

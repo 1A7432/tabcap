@@ -23,6 +23,8 @@ import { handoffBaseline } from "./tools/handoffwait.ts";
 import { actionsWhere } from "./tools/registry.ts";
 import { BlobStore } from "../bundle/blobs.ts";
 import { readFileSync } from "node:fs";
+import type { DebuggerHub } from "./browser/debugger.ts";
+import type { ScriptsWatch } from "./trace/scripts.ts";
 
 export type BrowserInfo = {
   transport: "direct";
@@ -64,7 +66,17 @@ export type LastAction = { action: string; at: number; cmd: string | null };
  * `extensionDir`: the UI extension tabcap loaded, if any (its `--load-extension` item reads <extension> in a manifest, docs/04 §42).
  * `downloads`: 0.9-D, the browser's downloads (docs/04 §48) and this run's staging directory.
  */
-export type Running = { t: DirectTransport; tabs: Tabs; console: ConsoleLog; info: BrowserInfo; takeover: TakeoverWatch | null; extensionDir: string | null; downloads: Downloads };
+export type Running = {
+  t: DirectTransport;
+  tabs: Tabs;
+  console: ConsoleLog;
+  info: BrowserInfo;
+  takeover: TakeoverWatch | null;
+  extensionDir: string | null;
+  downloads: Downloads;
+  /** 1.3-C: the one owner of the Debugger domain per CDP session (trace mode and `tabcap scripts`). */
+  debuggers: DebuggerHub;
+};
 
 /** `proxy`: the pool proxy name the session goes out through (its own browser context), `system` / `none`, or null (unbound account). */
 export type SiteBinding = { site: string; account: string | null; proxy: string | null };
@@ -134,11 +146,16 @@ export class Daemon {
         .get(s)
         ?.setPaused(state === "waiting")
         .catch(() => undefined);
+      // 1.3-C: scripts mode stores nothing while the session waits (docs/04 §60.3).
+      this.scripts.get(s)?.setPaused(state === "waiting");
     });
   }
 
   /** Trace mode per session (0.4-F `tabcap trace start`). */
   readonly tracers = new Map<string, Tracer>();
+
+  /** `tabcap scripts start` per session (1.3-C, docs/04 §60). */
+  readonly scripts = new Map<string, ScriptsWatch>();
 
   /** Per-host pacing of `tabcap fetch` (0.6-A, config.json `fetch`). */
   readonly fetchLimiter = new HostLimiter();
@@ -203,6 +220,9 @@ export class Daemon {
     this.recorders.clear();
     for (const tr of this.tracers.values()) await tr.stop("the browser went away").catch(() => undefined);
     this.tracers.clear();
+    for (const w of this.scripts.values()) await w.stop("the browser went away").catch(() => undefined);
+    this.scripts.clear();
+    this.browser?.debuggers.dispose();
     this.browser?.tabs.dispose();
     this.browser?.console.dispose();
     this.browser?.takeover?.dispose();

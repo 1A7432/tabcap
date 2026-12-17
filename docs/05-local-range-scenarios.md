@@ -592,7 +592,7 @@
   4. `replay export-python` 生成的客户端对 `replay serve` 跑通，`poll` 带的值来自 `batch` 响应的头（`verify_expected.json` 里两个参数的 `derived` 是 `{from:<batch>, as:"text", header:"x-trace-no"}`；回放服务器每次给的值与录制相同，所以用 `--order strict --order-include /s85/batch,/s85/poll` 的报告为零差异作判据：`ok`、`changed` 为空）。
 - 单测 `deps`（`_deps.ts` 的 HEADER 合成包）：噪声表里的头不当来源（`server`、`content-security-policy`）；头与体同值时 `primary` 是头、两者都在；回声规则；`set-cookie` 仍是自己的种类；`Bearer ` 前缀；`location` 里的值（`embedded`）；畸形的头值跳过；`chain` 的 `provides`、`--write-findings` 的 `header:<名字>` 证据与分级。单测 `replay-chain`：`derived` 带 `header`，`location` 里的值用头值里的前后文；对 `replay serve` 跑 `verify()`。
 
-### s86 dynamic-scripts（P1；`04` §60；提案，未落地）
+### s86 dynamic-scripts（P1；`04` §60；分支 `1.3-c-scripts` 已落地，待作者审）
 - 靶场（`startScriptsSite`）：`/s86` 一页，外链脚本 `/s86/outer.js`。外层脚本把一段每次请求都不同的内层源码（含标记串 `S86_INNER_<nonce>` 与一个留在 `window` 上的函数）用 `eval` 跑一次，再用 `new Function` 跑第二段（标记 `S86_FN_<nonce>`，跑完不留引用），第三段带 `//# sourceURL=s86-named.js`。页面另有一个内联脚本、一个 worker（`/s86/worker.js`，里面也 `eval` 一段），以及按钮「反调试」：循环 200 次 `debugger;` 并把耗时写到页面上。靶场记下每次发出的三段内层源码（`inner`）。oracle：靶场的 `inner` 与各静态脚本的字节。
 - 走法与 expected（`test/e2e/v13c.e2e.test.ts`）：
   1. `net start` → `scripts start` → `navigate /s86` → `scripts list --dynamic`：有三条页面里的动态脚本，其中一条 `url` 是 `s86-named.js`；`parsedBy.url` 指向 `/s86/outer.js`；worker 里的那段 `context` 是 `worker`。
@@ -603,6 +603,8 @@
   6. trace 与 scripts 同开：`trace start` → `scripts start` → `scripts stop` 后 `trace status` 仍是 `on`，signal 事件照常；反过来 `trace stop` 后 `scripts list` 仍在长。
   7. `net stop` 后证据包里 `script` 事件的 `blob` 都读得到，`sha256` 对得上。
 - 不在靶场里的【待验】：真实站点上的体量与反调试；`debugger;` 在 `setSkipAllPauses` 下的耗时差（本场景量一次写进 NOTES，不作断言）。
+- 实现时的细节（1.3-C）：靶场的 worker 用自己的 nonce（`workers`，与 outer.js 的请求先后无关）；`new Function` 的 oracle 是 ECMA-262 CreateDynamicFunction 的源码文本外加 V8 的一对括号（`fnSource`，spike 实测）；页面另有按钮「读信号」（读 `navigator.userAgent`），给第 6 步看 trace 仍在记。第 2 步加了一条：tabcap 自己的 `evaluate`（标记 `S86_TABCAP_EVAL`）不在文件里。第 7 步：三段动态脚本的 `nav` 与 `/s86/outer.js` 请求的 `nav` 相同（同一 scriptId 在后来的 `scripts start` 里会再记一次，按 scriptId 去重后为 3）。第 6 步之后再开 `scripts start` 时，当前文档还活着的脚本会再记一行（新的记录窗口）。
+- 耗时【实测，1.3-C，不作断言】：200 次 `debugger;` 循环，不开 0–0.1 ms；只开 scripts（`setSkipAllPauses`）0–0.1 ms；trace + scripts（tracer 每次暂停都 resume）约 22–30 ms；trace 停后只剩 scripts 0–0.1 ms。
 
 ### s87 host-budget（P1；`04` §61）
 - 靶场（`startBudgetSite`）：`/s87` 一页，按钮「取页」发 `POST /s87/api/list`，另有 `/s87/api/other`、静态图片 `/s87/a.png`，以及每 300 ms 自动发一次 `/s87/api/list` 的页面 `/s87/auto`。靶场数每条路径收到的请求数（`hits`）。测试在自己的 `TABCAP_HOME` 的 `config.json` 里写 `budgets: [{name:"s87-list", host:<靶场主机>, path:"/s87/api/list", limit:3, windowS:60, minIntervalMs:0}]`。oracle：靶场的 `hits`。
@@ -694,7 +696,7 @@
 | s82 | os-input | 已落地 | `startOsSite`：`/s82`、`/s82/frame` | v12c | osinput |
 | s84 | request-compare | 已落地 | `startCompareSite`：`/s84`、`/s84/f/list`、`/s84/b/list` | v13a | compare |
 | s85 | header-source | 已落地 | `startHeaderSourceSite`：`/s85`、`/s85/batch`、`/s85/poll`、`/s85/redirect`、`/s85/landed`、`/s85/use` | v13b | deps、replay-chain |
-| s86 | dynamic-scripts | 未落地 | —（提案，`04` §60） | — | — |
+| s86 | dynamic-scripts | 已落地 | `startScriptsSite`：`/s86`、`/s86/outer.js`、`/s86/worker.js` | v13c | scripts |
 | s87 | host-budget | 已落地 | `startBudgetSite`：`/s87`、`/s87/{auto,a.png}`、`/s87/api/{list,other}` | v13d | budgets |
 | s88 | paired-samples | 已落地 | `startSamplesSite`：`/s88/`、`/s88/outer.js`、`/s88/api` | v13e | samples |
 
