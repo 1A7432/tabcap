@@ -9,6 +9,7 @@ import { log } from "../../shared/log.ts";
 import { Tabs } from "../browser/targets.ts";
 import { ConsoleLog } from "../capture/console.ts";
 import { Downloads, downloadBehavior, dropStaging, openStaging } from "../capture/downloads.ts";
+import { DebuggerHub } from "../browser/debugger.ts";
 import { TabcapError } from "../../shared/envelope.ts";
 import type { BrowserInfo, Daemon } from "../state.ts";
 import { DirectTransport } from "../transport/direct/index.ts";
@@ -28,6 +29,8 @@ import { logOffset, logSince, nestedSandboxError, sandboxFailed } from "../trans
 import { optBool, optStr, optStrList, type Args } from "./args.ts";
 import { withoutUrlCredentials } from "../../shared/launchargs.ts";
 import { stopTrace } from "./trace.ts";
+import { stopScripts } from "./scripts.ts";
+import { debuggerOn } from "./status.ts";
 import { keepLiveFamilies, readLiveFamilies } from "../protection/live.ts";
 
 /** Review 10-21: the browser info as `browser start` / `browser status` answer it, URL values without their userinfo. */
@@ -178,6 +181,7 @@ export async function browserStart(d: Daemon, a: Args): Promise<unknown> {
     takeover,
     extensionDir: ext,
     downloads,
+    debuggers: new DebuggerHub(t),
     info: {
       transport: "direct",
       channel: t.channel,
@@ -226,6 +230,8 @@ export async function browserStop(d: Daemon): Promise<unknown> {
   // Review 10-21: trace mode ends with the browser (it was left in d.tracers); as at session stop,
   // before the recordings finish, so what it saw still reaches them.
   for (const name of [...d.tracers.keys()]) await stopTrace(d, name, "browser stop");
+  for (const name of [...d.scripts.keys()]) await stopScripts(d, name, "browser stop");
+  b.debuggers.dispose();
   const bundles: string[] = [];
   for (const [name, r] of d.recorders) {
     const res = await r.stop();
@@ -274,6 +280,11 @@ export async function stopWithin(stop: () => Promise<unknown>, ms: number, kill:
   return false;
 }
 
+function debuggerFacts(d: Daemon): { instrumentation: string[]; debugger: string[] } {
+  const sessions = [...new Set([...d.tracers.keys(), ...d.scripts.keys()])].filter((s) => debuggerOn(d, s)).sort();
+  return { instrumentation: sessions.length > 0 ? ["debugger"] : [], debugger: sessions };
+}
+
 export function browserFacts(d: Daemon): Record<string, unknown> {
   const b = d.browser;
   if (b === null) return { running: false };
@@ -287,6 +298,8 @@ export function browserFacts(d: Daemon): Record<string, unknown> {
     detectTakeover: b.takeover !== null,
     popupFocus: b.t.frontStats,
     recording: [...d.recorders.keys()],
+    // 1.3-C (docs/04 §60.3): "debugger" while any session holds the Debugger domain (trace mode or `tabcap scripts`); `debugger` names them.
+    ...debuggerFacts(d),
   };
 }
 

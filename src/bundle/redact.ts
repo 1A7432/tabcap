@@ -34,6 +34,8 @@
 // all events); pass 2 also replaces those exact values in every walked string
 // (min length 6), so a token masked in a request URL reads the same in a cmd
 // argv or a guard detail.
+// A `script` event (1.3-C, docs/04 §60) has its source blob redacted like a
+// JavaScript response body; its sha256 / length follow the copy.
 // Decoded views (0.6-B, docs/04 §28) are plaintext of a body: redacted like
 // a body of their own mime type; their error / note texts are scrubbed.
 
@@ -496,6 +498,18 @@ function redactEvent(r: Redactor, e: Record<string, unknown>, rewrite: BlobRewri
     if (isBlobRef(e["blob"])) {
       const nb = rewrite(e["blob"], (b) => r.stateBlob(b));
       if (nb !== null) e["blob"] = nb.ref;
+    }
+  } else if (kind === "script") {
+    // 1.3-C (docs/04 §60.4): a script's source is redacted like a response body (known values, value patterns);
+    // `sha256` / `length` then name the copy's blob. The script id is the browser's, not a value.
+    for (const k of ["blob", "sha256", "length", "scriptId"]) own.add(k);
+    if (isBlobRef(e["blob"])) {
+      const nb = rewrite(e["blob"], (b) => r.bytes(b, "text/javascript"));
+      if (nb !== null) {
+        e["blob"] = nb.ref;
+        e["sha256"] = nb.ref.slice("sha256:".length);
+        if (e["truncated"] !== true) e["length"] = nb.size;
+      }
     }
   } else if (kind === "action") {
     own.add("value");

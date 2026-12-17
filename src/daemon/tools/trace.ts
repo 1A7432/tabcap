@@ -89,7 +89,7 @@ export function withDecodePlugins(answer: Record<string, unknown>, configDir: st
 
 export async function traceStart(d: Daemon, a: Args, session: string): Promise<unknown> {
   checkSessionName(session);
-  const { t, tabs, console: consoleLog } = d.need();
+  const { t, tabs, console: consoleLog, debuggers } = d.need();
   const have = d.tracers.get(session);
   if (have !== undefined) return { session, alreadyOn: true, notice: TRACE_NOTICE, ...statusLite(have) };
   const limits: TraceLimits = {
@@ -116,6 +116,7 @@ export async function traceStart(d: Daemon, a: Args, session: string): Promise<u
     decode,
     weakRows: cfg.weakRows,
     suppressConsole: (marker) => consoleLog.suppressMarker(marker),
+    debuggers,
   });
   d.tracers.set(session, tr);
   const recording = d.recorders.get(session)?.dir ?? null;

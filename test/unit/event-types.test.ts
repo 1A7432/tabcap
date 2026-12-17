@@ -38,6 +38,7 @@ const KINDS: Record<EventKind, true> = {
   finding: true,
   note: true,
   signal: true,
+  script: true,
   handoff: true,
   confirm: true,
   guard: true,

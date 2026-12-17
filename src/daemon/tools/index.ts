@@ -24,6 +24,7 @@ import { netWait, wait } from "./wait.ts";
 import { where } from "./where.ts";
 import { recon } from "./recon.ts";
 import { traceList, traceStart, traceStatus, traceStop } from "./trace.ts";
+import { scriptsList, scriptsSave, scriptsStart, scriptsStop } from "./scripts.ts";
 import { fingerprintProbe } from "./fingerprint.ts";
 import { wireProbe, wireProfile } from "./wire.ts";
 import type { ToolAction } from "./registry.ts";
@@ -89,6 +90,10 @@ const TABLE: Record<ToolAction, Tool> = {
   "trace.stop": traceStop,
   "trace.status": traceStatus,
   "trace.list": traceList,
+  "scripts.start": scriptsStart,
+  "scripts.stop": scriptsStop,
+  "scripts.list": scriptsList,
+  "scripts.save": scriptsSave,
   "fingerprint.probe": fingerprintProbe,
   "wire.profile": wireProfile,
   "wire.probe": wireProbe,

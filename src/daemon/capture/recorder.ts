@@ -62,6 +62,7 @@ import type {
   ResourceType,
   ResponseFields,
   SignalFields,
+  ScriptFields,
   TraceMode,
   UnsequencedKnown,
 } from "../../bundle/types.ts";
@@ -1324,7 +1325,7 @@ export class Recorder {
       recording: !this.writerClosed,
       since: m.created,
       tabs: m.session.tabs.map((t) => t.tab),
-      counts: { ...m.counts, wsFrames: this.frames.filter((f) => f.phase === "frame").length, console: this.consoleCount, state: this.stateCount, ...(this.signalCount > 0 ? { signals: this.signalCount } : {}) },
+      counts: { ...m.counts, wsFrames: this.frames.filter((f) => f.phase === "frame").length, console: this.consoleCount, state: this.stateCount, ...(this.signalCount > 0 ? { signals: this.signalCount } : {}), ...(this.scriptCount > 0 ? { scripts: this.scriptCount } : {}) },
       inflight: this.pending.size,
     };
   }
@@ -1743,6 +1744,27 @@ export class Recorder {
   }
 
   signalCount = 0;
+
+  /**
+   * A `script` event (docs/04 §4.1 / §60.2, `tabcap scripts`). `tabId` is the
+   * daemon tab; `fields.nav` was taken when the scriptParsed was handled.
+   * Returns the seq, or null when the bundle is closed.
+   */
+  script(tabId: string, fields: ScriptFields): number | null {
+    if (this.writerClosed) return null;
+    const ev = this.put({ ts: nowMs(), mono: null, kind: "script", actor: this.actor(tabId), tab: this.bundleTab.get(tabId) ?? null, cmd: this.cmdRef(tabId), ...fields });
+    this.scriptCount++;
+    return ev.seq;
+  }
+
+  scriptCount = 0;
+
+  /** Store bytes as a blob (`tabcap scripts` sources); null when the bundle is closed or the blob was refused. */
+  async putBytes(bytes: Uint8Array): Promise<{ blob: string; size: number; existed: boolean } | null> {
+    if (this.writerClosed) return null;
+    const put = await this.writer.putBlob(bytes);
+    return put.outcome === "stored" ? { blob: put.ref, size: put.size, existed: put.existed } : null;
+  }
 
   /**
    * A `state` event {what:"env", source, origin, count, reason, fields}

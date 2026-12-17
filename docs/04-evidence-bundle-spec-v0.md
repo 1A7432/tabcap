@@ -131,6 +131,8 @@
 - grade：`signal` 事件是【实测】。
 - 已知盲区（spike Q7）：导航开始之后旧文档里的读取记不到（旧文档不再暂停）；Service Worker / Shared Worker 0.4 不覆盖；交接等人期间（`Debugger.setSkipAllPauses`）不记，期间新加载的文档在 `handoff continue` 时补装断点。
 
+**`script`**（1.3-C `tabcap scripts`，§60；分支 `1.3-c-scripts` 已实现，待作者审）：`{tab, frame, nav, context:"page"|"worker"|"isolated", scriptId, url, dynamic, parsedBy:{url, line, col}|null, language:"javascript"|"wasm", length, sha256, blob, truncated[, sourceMissing:"gone"]}`，`mono` 为 null，`actor` / `cmd` 按标签当时的命令窗口。一条是会话的标签（页面、跨源 iframe、专用 worker）解析的一个脚本，源码在 blob（与响应体同一套按内容寻址的存储）。`frame` 同 `signal`（`"root"` / 帧 id / worker 里 null）；`nav` 是处理 `scriptParsed` 那一刻标签的导航纪元（不是取到源码时）；`parsedBy` 是 `scriptParsed.stackTrace` 最上面一帧（0 起的行列）；`length` 是整段源码的 UTF-8 字节数，`sha256` 是 blob 的（`truncated` 时只存前 16 MiB）；`blob` / `sha256` / `length` 为 null：WebAssembly（只记一行）或取源码时脚本已不在（`sourceMissing:"gone"`）。实际只写 `page` 与 `worker`（隔离世界与 tabcap 自己的求值不记，§60.2）。HAR 导出不含它；`bundle redact` 对它的 blob 做与 JavaScript 响应体相同的替换，`sha256` / `length` 随副本改。
+
 ### 4.2 P2 kind（v0 先占 kind；`handoff`、`guard`、`protection` 已实际写出，`confirm` 仍只占位）
 
 - **`handoff`**：`{state:"waiting"|"human-active"|"resumed", reason, question, timeoutMs, answerRef}`。实际写出的（0.3-A 起）：`waiting` 与 `resumed`（`human-active` 仍只占位；「人在操作」是守护进程内的状态，见 §37）；`reason` 为 `verify-page`（guard 认出的验证页）、`stop-rule`（0.6-I 站点停手规则）、`human-takeover`（0.7.1-A：tabcap 在 AI 的标签上看到人的可信输入，`input:{event, at}`、`request:null`、`screenshot:null`，§37）。`waiting` 实际写 `{state:"waiting"[, protection], reason, question, timeoutMs:null, answerRef:null, request, url, screenshot[, input]}`：`request` 是触发它的 `r-N`（接管为 null），`url` 是那条请求（接管时是标签）的 URL，`screenshot` 是交接截图的路径（没有截图为 null），`protection` 见 §41.3。`resumed` 实际写 `{state:"resumed", reason, question:null, timeoutMs:null, answerRef, by[, condition]}`，`answerRef` 是回答的 challenge 处理程序的命令窗口 `c-N`，其余为 null。`resumed` 的 `by`：`human`（`handoff continue`）、`plugin:<名>`（challenge 处理程序回答）、`guard-resume`（`guard resume --site` 一并结束 `stop-rule` 的等待）、`condition`（0.7.5-B：`handoff wait --until-*` 的条件满足，多一个 `condition:{kind, value}`，§39）、`browser-gone`（10-21：浏览器没了，交接随之结束，不是人做完了，§39）。
@@ -1748,7 +1750,7 @@ suspect 与窗口（D3）：finished 响应、无 `decoded` 视图、body 过 `f
 - 请求头里的普通头（不是 `x-*` / `authorization`）仍不当作输入。
 - 靶场 `05` s85；e2e `v13b`；单测 `deps`（新增用例）。
 
-## 60. 1.3-C 落盘页面跑过的脚本 `tabcap scripts`（12-17 作者定「做」；下列设计由主循环写、未逐条审，字段与细节按实现定案）
+## 60. 1.3-C 落盘页面跑过的脚本 `tabcap scripts`（12-17 作者定「做」；分支 `1.3-c-scripts` 已实现，待作者审；下列设计由主循环写，实现中的偏离见 §60.5）
 
 来源：同一份反馈。某类防护的内层代码是外层脚本运行时 `eval` 出来的，录制里没有它（它不是一个网络响应）；为拿到它要自己搭假环境跑外层脚本。CDP 的 `Debugger` 域对每个解析过的脚本（含 `eval`、`new Function`、内联脚本）发 `Debugger.scriptParsed`，`Debugger.getScriptSource` 给源码；tracer 已经在用前者【实测：`src/daemon/trace/tracer.ts`】，全仓库没有调用后者【实测：grep】。
 
@@ -1781,6 +1783,20 @@ suspect 与窗口（D3）：finished 响应、无 `decoded` 视图、body 过 `f
 
 - 新命令组 `scripts`（诊断组，不进 MCP core、不进 SKILL.md 本体，文档进 `references/trace-and-probes.md`）；新事件种类 `script`；没有删改已有字段。HAR 导出不含 `script` 事件。`bundle redact` 对脚本 blob 做与响应体相同的已知秘密值替换。
 - 靶场 `05` s86；e2e `v13c`；单测 `scripts`。
+
+### 60.5 实现定案与偏离（1.3-C，分支 `1.3-c-scripts`）
+
+实测依据：12-17 在 CfT 157 上的 spike（直连 CDP，headless）与 e2e `v13c`。
+- 【实测】`scriptParsed`：页面 `eval` / `new Function` 的 `url` 为空、`stackTrace` 带调用处一帧；`//# sourceURL=` 的 `url` 是那个名字且 `hasSourceURL: true`；内联脚本 `url` 是文档 URL、无 `stackTrace`；隔离世界 `executionContextAuxData.type` 为 `"isolated"`；WebAssembly 的 `scriptLanguage` 为 `"WebAssembly"`；tabcap 的 `Runtime.evaluate` 编出的脚本 `url` 为空、无 `stackTrace`（页面的 `setTimeout("字符串")` 也是这样）。域开着时，函数已被回收的 `new Function` 源码仍能取到（`HeapProfiler.collectGarbage` 之后）；关了再开，V8 只补发还活着的脚本，且都在 `Debugger.enable` 的回答之前到。505 个脚本并发取源码 8 ms。
+- 【实测】暂停：先发 `Debugger.setSkipAllPauses {skip:true}` 再 `Debugger.enable`，skip 生效（域关着时设的也留到下次开）；`Debugger.disable` 会把 skip 复位、也会让停住的页面继续；页面停住时再设 skip **不会**让它继续，要 `Debugger.resume`。
+- 偏离（共用 `Debugger` 域）：提案说「同一处引用计数」「trace 开着时直接用 tracer 的 `scriptParsed`」。实现：`src/daemon/browser/debugger.ts` 的 `DebuggerHub`，按 CDP 会话记 owner（`trace` / `scripts`），第一个 owner 开、最后一个关；tracer 改为经它开关域、设 skip（行为不变：仍由 tracer resume 每次暂停）。hub 自己记每个会话还活着的脚本的 `scriptParsed`（随执行上下文销毁删除），后加入的 owner 拿到它们，等同于新开域时 V8 的补发——所以 trace 已开时 `scripts start` 也记下当前文档还活着的脚本，trace 在 scripts 之后开时 tracer 也拿到同样的补发。同一文档上再次 `scripts start` 会把还活着的脚本再记一行（新的记录窗口）。
+- 偏离（暂停处理）：skip = 没有 pause handler（tracer）想要暂停时就开；skip 在 `Debugger.enable` **之前**发（没有窗口让页面 `debugger;` 停住而无人 resume）；tracer 离开而 scripts 还在时，hub 开 skip 并补发一次 `Debugger.resume`（tracer 停时可能有一个它已不再处理的暂停）；没有 handler 的会话上来了 `Debugger.paused`，hub 立刻 resume（兜底，有 skip 时不应出现）。交接期间 tracer 想要 skip，与原来一样。
+- 偏离（tabcap 自己的脚本）：提案说「按 tracer 已有的过滤」；tracer 只标 `evaluate` 命令。tabcap 还有很多主世界求值（等页面稳定、读视口、`ready` 状态等），它们的脚本会混进来。实现：`src/daemon/transport/ownscripts.ts`，直连传输每发一个编译脚本的命令（`Runtime.evaluate` / `callFunctionOn` / `compileScript`、`Debugger.evaluateOnCallFrame`）就在该会话留一个「认领」；之后第一个 `url` 为空且无 `stackTrace` 的脚本（`evaluateOnCallFrame` 允许有）认领它，算 tabcap 的；命令回答时没被认领的撤掉。页面的字符串定时器恰在某命令发出到它自己的脚本解析之间触发时会被认错（接受）。隔离世界按 aux 过滤。
+- 偏离（事件形状）：加 `nav`（处理 `scriptParsed` 那一刻标签的导航纪元，主循环 12-17 要求，供 §62 不比时钟就能把脚本归到文档；旧文档的脚本在新文档 `Page.frameNavigated` 之前解析，两者按 CDP 事件顺序同步处理，所以是对的；`list` 行与 `index.json` 也有）。`length` 定为整段源码的 UTF-8 字节数，`sha256` 是 blob 的；取源码时脚本已不在（"No script for id"）时仍写这一行，`blob` / `sha256` / `length` 为 null 并带 `sourceMissing: "gone"`（提案只说计数；计数仍在 `gone`）。WebAssembly 一行的这三项也是 null。`Debugger.scriptFailedToParse`（语法错误的代码）不记。
+- 偏离（输出）：文件名的序号是 4 位补零、按导出的**文件**编号（相同内容只占一个号），URL 路径为空（`http://h/`）时名字取主机名；`index.json` 是行的 JSON 数组（`list` 的行 + `file`，内容被替换过已知秘密值的行带 `scrubbed: true`，此时它的 `sha256` 是文件的）；写出的文件做已知秘密值替换（与 `net body --file` 一样）。`list` / `index.json` 里的 URL 敏感参数按 §8.3 遮蔽，`--reveal` 还原。一次性快照的行 id 是 `snap-<n>`，录制里的是 `s-<seq>`。
+- 偏离（状态）：`status` 原来没有 `instrumentation` 字段：会话行在 trace 或 scripts 持有域时加 `instrumentation: ["debugger"]`，关着时**不出现**（不改关着时的回答形状）；`browser status` 加 `instrumentation`（任一会话持有时为 `["debugger"]`，否则 `[]`）与 `debugger`（持有的会话名）。trace 开着时也是 `"debugger"`，即「与 trace 同一个标法」。录制器的 `status().counts` 有 `scripts`；`manifest.counts` 不加（与 `signal` 一样），`bundle info` 的 `kinds` 里能看到。
+- 偏离（交接与录制）：交接等人期间解析的脚本只计数（`paused`），不存；那时的一次性 `scripts save` 拒绝（`waiting`）。`scripts start` 没在录制时报 `not-found`（提案「需要录制」）；录制停了再开新录制，scripts 写进新的那份；没有录制的那段只计数（`unrecorded`）。
+- 【实测】反调试耗时（s86，200 次 `debugger;`，`v13c` 三次运行）：不开 0–0.1 ms；只开 scripts 0–0.1 ms；trace + scripts 约 22–30 ms（tracer 每次 resume 一个来回）；trace 停后只剩 scripts 0–0.1 ms。页面仍可能用别的办法察觉域开着【推断】。
 
 ## 61. 1.3-D 按主机的请求预算 `budgets`（12-17 作者定「做」；已在分支 `1.3-d-budgets` 实现，待作者审；字段与细节按实现定案，偏离见 §61.5）
 
