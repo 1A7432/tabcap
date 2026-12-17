@@ -150,7 +150,7 @@ function mainDocuments(requests: readonly RequestEvent[], navs: readonly RawEven
   return known.length > 0 ? known : docs;
 }
 
-type Dynamic = { tab: string | null; ts: number; seq: number; nav: string | null; url: string; blob: string };
+type Dynamic = { tab: string | null; ts: number; seq: number; nav: string | null; url: string; blob: string; dynamic: boolean };
 
 /** The navigation epoch a main document started: the root `nav` event of its tab with its loaderId; null when the bundle cannot tell. */
 function epochOf(doc: RequestEvent, navs: readonly RawEvent[]): string | null {
@@ -160,14 +160,13 @@ function epochOf(doc: RequestEvent, navs: readonly RawEvent[]): string | null {
   return null;
 }
 
-/** `script` events (docs/04 §60.2) with a source blob that are dynamic; anything malformed is left out. */
-function dynamicScripts(events: readonly RawEvent[]): Dynamic[] {
+/** `script` events (docs/04 §60.2) with a source blob; anything malformed is left out. */
+function scriptSources(events: readonly RawEvent[]): Dynamic[] {
   const out: Dynamic[] = [];
   for (const e of events) {
-    if (e["dynamic"] !== true) continue;
     const blob = e["blob"];
     if (typeof blob !== "string" || blob === "") continue;
-    out.push({ tab: e.tab, ts: e.ts, seq: e.seq, nav: str(e, "nav"), url: str(e, "url") ?? "", blob });
+    out.push({ tab: e.tab, ts: e.ts, seq: e.seq, nav: str(e, "nav"), url: str(e, "url") ?? "", blob, dynamic: e["dynamic"] === true });
   }
   return out;
 }
@@ -283,12 +282,23 @@ export function exportSamples(bundles: readonly SampleBundle[], o: SamplesOption
       scripts.push({ ...more, url, file, sha256: hex, ...(scrubbed ? { scrubbed: true } : {}) });
     };
     let loaded = 0;
+    const sources = scriptSources(scriptEvents).filter((s) => ofDoc(s.tab, s.nav, s.ts, s.seq));
     for (const r of requests) {
       if (r.type !== "script" || !ofDoc(r.tab, r.nav, r.ts, r.seq)) continue;
       const body = r.response?.body ?? null;
       const bytes = body === null ? null : bundle.reader.readBlob(body.blob);
       if (bytes === null) {
-        scripts.push({ request: r.id, url: r.url, dynamic: false, file: null, sha256: null, bodyMissing: r.response?.bodyMissing?.reason ?? r.response?.bodySkipped ?? "not-recorded" });
+        const bodyMissing = r.response?.bodyMissing?.reason ?? r.response?.bodySkipped ?? "not-recorded";
+        // A page that navigates away as soon as its script ran can leave the response without a
+        // body (`navigated`); the debugger read the same script: take its source from the `script` event.
+        let parsed: Uint8Array | null = null;
+        for (const s of sources) if (parsed === null && !s.dynamic && s.url === r.url) parsed = bundle.reader.readBlob(s.blob);
+        if (parsed === null) {
+          scripts.push({ request: r.id, url: r.url, dynamic: false, file: null, sha256: null, bodyMissing });
+          continue;
+        }
+        loaded++;
+        addScript(parsed, r.url, { request: r.id, dynamic: false, from: "script-event", bodyMissing });
         continue;
       }
       loaded++;
@@ -298,8 +308,8 @@ export function exportSamples(bundles: readonly SampleBundle[], o: SamplesOption
     if (scriptEvents.length > 0) {
       dynamic = 0;
       const seenBlobs = new Set<string>();
-      for (const s of dynamicScripts(scriptEvents)) {
-        if (!ofDoc(s.tab, s.nav, s.ts, s.seq) || seenBlobs.has(s.blob)) continue;
+      for (const s of sources) {
+        if (!s.dynamic || seenBlobs.has(s.blob)) continue;
         const bytes = bundle.reader.readBlob(s.blob);
         if (bytes === null) continue;
         seenBlobs.add(s.blob);
