@@ -2,6 +2,16 @@
 
 [English](CHANGELOG.md) | 中文
 
+## 未发布
+
+### 一份使用反馈里的五项（2026-12-17；docs/04 §58–§62）
+
+- **新命令 `tabcap analyze compare <bundleA> <bundleB> [--a r-N] [--b r-M] [--all-headers]`**（§58）：你发的请求和页面发的差在哪——路径段、查询、头、cookie、body 字段（JSON 叶子、表单字段、multipart 的 part；空串、`null`、缺这个字段是三种不同的值；JSON 类型不同是 `type`）。不给 `--b` 时按列出的分数自动找对象。你这一侧用 `tabcap record -o <包> -- <命令>` 得到。离线、只读。靶场 s84。
+- **`tabcap analyze deps` 认得来自响应头的值**（§59）：新的来源种类 `response-header {request, header, match}`——整个头值，或 `location` 这类更长头值里的一个记号；`set-cookie`（自己的种类）与一张固定的传输头表不算。优先级 `set-cookie` > `response-header` > `response`。`analyze chain`、`--write-findings`、recon、`replay export-python` 的 `verify()` 跟着认。这种值以前被报成 `computed-in-page`。靶场 s85。
+- **新命令 `tabcap scripts start | stop | list | save`**（§60，诊断组）：会话的标签解析过的每个脚本——含 `eval`、`new Function`、内联与 worker 脚本——记成 `script` 事件、源码进证据包，`save` 写成一个目录。不开 `start` 的 `save` 是当前还活着的脚本的快照。运行期间 CDP 的 Debugger 域开着（输出里标 `instrumentation: ["debugger"]`）；页面的 `debugger;` 语句被跳过；trace 与 `scripts` 共用这个域、互不关对方的。不分析、不求解。靶场 s86。
+- **按主机的请求预算**（§61）：`config.json` 的 `budgets: [{name, host, path?, method?, limit, windowS?, minIntervalMs?}]` 按滑动窗口数录到的 `document` / `xhr` / `fetch` 请求，所有会话合计，守护进程重启不清零（本地库升到 schema 4：只多一张表）。用满后，`tabcap fetch`、到匹配 URL 的 `navigate` / `reload` / `go`、以及该主机上动页面的命令都在发出之前被拒（`guard.budget`）；`fetch` 与导航的回答带 `budget {name, limit, used, remaining, windowS, until}`，`tabcap status` 多 `budgets` 一节。按账号的 `pool.budget` 不变。靶场 s87。
+- **新命令 `tabcap bundle export samples <包>… --cookie <名字>[,…] --out <目录>`** 与 **guide `paired-samples`**（§62）：每轮挑战一个目录——服务器发出的挑战页原文、该次导航的脚本（录到的响应；开着 `scripts start` 时还有 eval 出来的）、指定的 cookie（谁第一次带出去、是服务器给的还是脚本算的）。回答里只有名字、长度与 sha256。采集就是已有的命令，一轮一次录制。靶场 s88。
+
 ## 1.1.0（2026-11-13）
 
 ### 一天真实使用报上来的小缺口（docs/04 §54）
