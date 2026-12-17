@@ -201,7 +201,7 @@ export class DirectTransport implements Transport {
       return this.cdp.send(method, params, sessionId, timeoutMs).finally(() => this.inputWindows.end(w));
     }
     if (sessionId !== null && SCRIPT_MAKING.has(method)) {
-      const end = this.ownScripts.begin(sessionId, method);
+      const end = this.ownScripts.begin(sessionId, method, params);
       return this.cdp.send(method, params, sessionId, timeoutMs).finally(end);
     }
     return this.cdp.send(method, params, sessionId, timeoutMs);

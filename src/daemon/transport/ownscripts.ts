@@ -12,15 +12,33 @@
 // (Debugger off, compile error) withdraws its claim. A page string timer that
 // fires in the instant between a command's send and its own parse can take
 // that claim (then the command's script is filed as the page's): accepted.
-// Isolated-world scripts are filtered by their context aux data elsewhere;
-// they still take their command's claim here.
+// Worlds: a script of an isolated world never takes the claim of a command
+// sent to the default world. tabcap's `Page.addScriptToEvaluateOnNewDocument`
+// scripts are parsed in every new isolated world with an empty URL and no
+// stack, and no command stands behind them; while a main-world evaluation
+// was in flight one of them took its claim, and the evaluation's own script
+// was then filed as the page's (measured on s88: the navigate landing probe,
+// about one round in six). A command that names a context or an object
+// (`contextId`, `uniqueContextId`, `objectId`, a call frame) may run in either
+// world: its claim goes to a default-world script only when no default-world
+// claim is open. Isolated-world scripts are tabcap's by their context aux
+// data, whatever happens here.
 
 import { isRecord, str } from "../../shared/json.ts";
 
 /** CDP commands that compile a script in the target. */
 export const SCRIPT_MAKING = new Set(["Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.compileScript", "Debugger.evaluateOnCallFrame"]);
 
-type Claim = { method: string; taken: boolean };
+/** `world`: "main" = the command runs in the default world; "any" = it names a context, an object or a call frame. */
+type Claim = { method: string; world: "main" | "any"; taken: boolean };
+
+const NAMES_A_CONTEXT = ["contextId", "uniqueContextId", "executionContextId", "objectId", "callFrameId"] as const;
+
+/** Is the script of a `scriptParsed` in an isolated world (its context aux data says so)? */
+function isolatedScript(params: Record<string, unknown>): boolean {
+  const aux = params["executionContextAuxData"];
+  return isRecord(aux) && (aux["type"] === "isolated" || aux["isDefault"] === false);
+}
 
 /** Bounded set of the script ids claimed per session. */
 const OWN_MAX = 4096;
@@ -30,8 +48,8 @@ export class OwnScripts {
   private own = new Map<string, Set<string>>();
 
   /** A script-making command goes out on `sessionId`; call the returned function when it settles. */
-  begin(sessionId: string, method: string): () => void {
-    const c: Claim = { method, taken: false };
+  begin(sessionId: string, method: string, params: Record<string, unknown> = {}): () => void {
+    const c: Claim = { method, world: NAMES_A_CONTEXT.some((k) => params[k] !== undefined) ? "any" : "main", taken: false };
     const list = this.open.get(sessionId) ?? [];
     list.push(c);
     this.open.set(sessionId, list);
@@ -58,7 +76,8 @@ export class OwnScripts {
     const list = this.open.get(sessionId);
     if (list === undefined) return;
     const stacked = isRecord(params["stackTrace"]);
-    const c = list.find((x) => !x.taken && (!stacked || x.method === "Debugger.evaluateOnCallFrame"));
+    const free = list.filter((x) => !x.taken && (!stacked || x.method === "Debugger.evaluateOnCallFrame"));
+    const c = isolatedScript(params) ? free.find((x) => x.world === "any") : (free.find((x) => x.world === "main") ?? free[0]);
     if (c === undefined) return;
     c.taken = true;
     let set = this.own.get(sessionId);

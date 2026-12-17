@@ -133,6 +133,39 @@ describe("tabcap's own scripts (transport/ownscripts.ts)", () => {
     e3();
     expect(o.isOwn("S1", "25")).toBe(true);
   });
+
+  // Measured on s88 (1.3 integration): the script tabcap injects into every new isolated world arrives with an
+  // empty URL and no stack while the navigate landing probe (a main-world Runtime.evaluate) is in flight.
+  test("an isolated-world script does not take the claim of a main-world command", () => {
+    const o = new OwnScripts();
+    const iso = { executionContextAuxData: { isDefault: false, type: "isolated", frameId: "F" } };
+    const main = { executionContextAuxData: { isDefault: true, type: "default", frameId: "F" } };
+    const end = o.begin("S1", "Runtime.evaluate", { expression: "1" });
+    o.onEvent("Debugger.scriptParsed", { scriptId: "30", url: "", ...iso }, "S1");
+    o.onEvent("Debugger.scriptParsed", { scriptId: "31", url: "", ...main }, "S1");
+    end();
+    expect(o.isOwn("S1", "30")).toBe(false); // tabcap's by its context data, not by a claim
+    expect(o.isOwn("S1", "31")).toBe(true);
+    // a command that names a context may run in an isolated world: its script takes its claim
+    const e2 = o.begin("S1", "Runtime.evaluate", { expression: "1", contextId: 7 });
+    o.onEvent("Debugger.scriptParsed", { scriptId: "32", url: "", ...iso }, "S1");
+    e2();
+    expect(o.isOwn("S1", "32")).toBe(true);
+    // both kinds open: the default-world script takes the main-world claim, the other stays for its own script
+    const e3 = o.begin("S1", "Runtime.callFunctionOn", { objectId: "o1" });
+    const e4 = o.begin("S1", "Runtime.evaluate", { expression: "2" });
+    o.onEvent("Debugger.scriptParsed", { scriptId: "33", url: "", ...main }, "S1");
+    o.onEvent("Debugger.scriptParsed", { scriptId: "34", url: "", ...iso }, "S1");
+    e3();
+    e4();
+    expect(o.isOwn("S1", "33")).toBe(true);
+    expect(o.isOwn("S1", "34")).toBe(true);
+    // a command on an object of the default world: its default-world script takes the "any" claim
+    const e5 = o.begin("S1", "Runtime.callFunctionOn", { objectId: "o2" });
+    o.onEvent("Debugger.scriptParsed", { scriptId: "35", url: "", ...main }, "S1");
+    e5();
+    expect(o.isOwn("S1", "35")).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------- the hub over a fake CDP

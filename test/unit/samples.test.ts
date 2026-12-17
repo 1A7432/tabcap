@@ -7,7 +7,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BundleReader } from "../../src/bundle/reader.ts";
-import { exportSamples, parseCookieNames, scriptFileName, type SampleBundle, type SamplesResult } from "../../src/bundle/samples.ts";
+import { exportSamples, parseCookieNames, type SampleBundle, type SamplesResult } from "../../src/bundle/samples.ts";
+import { scriptFileName } from "../../src/bundle/scripts.ts";
 import { TabcapError } from "../../src/shared/envelope.ts";
 import { sha256Hex } from "../../src/shared/ids.ts";
 import { isRecord } from "../../src/shared/json.ts";
@@ -251,16 +252,5 @@ describe("samples helpers", () => {
     expect(() => parseCookieNames([","])).toThrow(TabcapError);
     expect(() => parseCookieNames(["a=b"])).toThrow(TabcapError);
     expect(() => parseCookieNames(["a b"])).toThrow(TabcapError);
-  });
-
-  test("scriptFileName (docs/04 §60.1): last path segment, eval without a URL, safe characters, 60 at most", () => {
-    const h = "0123456789abcdef".repeat(4);
-    expect(scriptFileName(1, "https://x.example/a/b/outer.js?v=1", h)).toBe("1-outer.js-01234567.js");
-    expect(scriptFileName(2, "", h)).toBe("2-eval-01234567.js");
-    expect(scriptFileName(3, "s86-named.js", h)).toBe("3-s86-named.js-01234567.js");
-    expect(scriptFileName(4, "https://x.example/", h)).toBe("4-script-01234567.js");
-    expect(scriptFileName(5, "https://x.example/a/中文 (1).js", h)).toMatch(/^5-[A-Za-z0-9._-]+-01234567\.js$/);
-    const long = scriptFileName(6, `https://x.example/${"n".repeat(200)}.js`, h);
-    expect(long).toBe(`6-${"n".repeat(60)}-01234567.js`);
   });
 });
