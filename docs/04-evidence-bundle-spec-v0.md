@@ -1652,7 +1652,7 @@ suspect 与窗口（D3）：finished 响应、无 `decoded` 视图、body 过 `f
 - 靶场 `05` s82，e2e `v12c`，单测 `osinput`。
 
 
-## 58. 1.3-A 请求对比 `analyze compare`（12-17 作者定「做」；下列设计由主循环写、未逐条审，字段与细节按实现定案）
+## 58. 1.3-A 请求对比 `analyze compare`（12-17 作者定「做」；已在分支 `1.3-a-compare` 实现，待作者审；设计由主循环写、未逐条审，字段与细节按实现定案，与提案不同处见下面的「偏离」）
 
 来源：12-17 一份真实使用反馈。脚本发的请求被回 403，试了几种形态才发现页面走的是另一条路径；另一处两个参数页面传空串、脚本传了 `'00'`。两类问题都是「我发的和页面发的差在哪」，现有命令不回答：`analyze diff` 给同一动作的多次录制做参数分类，`replay check` 比响应。
 
@@ -1694,6 +1694,22 @@ suspect 与窗口（D3）：finished 响应、无 `decoded` 视图、body 过 `f
 
 - 不解析 curl；不自动改脚本；不比响应体（`replay check`）；不比头的顺序（CDP 给的 HTTP/2 头顺序不可靠【推断】）；不按时间戳 / 随机数做「可忽略」的猜测（要分类用 `analyze diff`）。
 - 靶场 `05` s84；e2e `v13a`；单测 `compare`。
+
+### 58.5 实现与偏离（1.3-A，分支 `1.3-a-compare`）
+
+代码 `src/analyze/compare.ts`；命令注册 `src/cli/commands.ts`，处理 `src/cli/analyze.ts` / `handlers.ts`。MCP 工具由命令表生成（`tools/list --all-tools` 里是 `tabcap_analyze_compare`，与 `analyze diff` 同样的方式），不用另加；两份快照（`aliases` 的 `tabcap schema --json`、`mcp` 的工具名表）只多了这一条命令的行。
+
+- 偏离：两个位置参数在命令行用法里叫 `<bundleA> <bundleB>`，不叫 `<a> <b>`（`--a` / `--b` 照提案）。MCP 工具的属性名取自标志名，`--a` 会和叫 `a` 的位置参数同名而被拒（`src/mcp/tools.ts`）【实测】。
+- 偏离：`proxy-connection`、`proxy-authorization` 与 `host` 等一起算「只描述传输的头」，默认不比（`--all-headers` 时比）。提案只列了 `host`、`content-length`、`connection`、`accept-encoding`、伪头；实测 `tabcap record -- curl …` 的 curl 把 `Proxy-Connection: Keep-Alive` 发给 tabcap 的代理、代理转发前去掉（`src/record/proxy.ts`），原站从没见过，包里却记着，会让每条 curl 请求都多一行 `only-a`【实测】。
+- 偏离：`--b` 省略时，「靠后」按 `timing.start`（CDP 单调时钟）排，没有时才按事件在包里的顺序。提案只说「录制里靠后」；包里的 seq 是请求结束时才给的（0.7.4），不等于发起顺序【实测：见 `test/e2e/_cli.ts` `byStart`】。
+- 偏离：给了 `--b` 时 `match` 是 `{request, score: null, why: ["--b"]}`（提案没说这种情况的 `match`）。
+- 补充：两边都有请求体、编码不同（既不是同一种、也不是 JSON 对表单）时，只比 content-type、长度、sha256，三行名字是 `(content-type)`、`(length)`、`(sha256)`；一边没有请求体时是一行 `name:"(body)"` 的 `only-a` / `only-b`，值是另一侧的 content-type；JSON 与表单混比时第一行 `name:"(encoding)"`，`a` / `b` 是 `json` / `form`，之后按顶层字段的文字比，不判 `type`（表单没有类型）。
+- 补充：multipart 的文件 part 展开成三项 `<part>#filename`、`<part>#content-type`、`<part>#sha256`；文本 part 的名字就是 part 名。
+- 补充：值是列表的（重复的查询参数名、重复的表单字段名、重复的头）`a` / `b` 给字符串数组，按顺序逐项比；JSON `null` 给 JSON `null`，缺少这个字段则整个 `a` / `b` 键都不出现，所以空串、`null`、缺失互相分得开。
+- 补充：路径段按原始（未解码）文字比，段序号从 0 起且不含开头的 `/` 之前的空段（`/s84/b/list` 的 `b` 是段 1）；结尾的 `/` 留一个空段。查询里没有 `=` 的键（`?queryList`）当作值为空串的参数，`?a` 与 `?a=` 不区分。
+- 补充：body 超过 1 MiB 不解析，按「其它」只比 content-type、长度、sha256，并在 `notes` 里说明；叶子超过 1000 个时每侧只取前 1000 个、`truncated: true`，被截的一侧让对面的 `only-*` 不再出现（那一项可能在被截掉的部分里）。声明是 JSON 却解析不出、multipart 畸形：按其它比，`notes` 说明；不可解析的 URL：只比头、cookie 与体。
+- 补充：值先按 `analyze diff` 的名字规则打码、再截到 64 字符；JSON 路径名用同一条规则（`$.password` 之类）。`--text` 用 `JSON.stringify` 打印值，空串显示为 `""`。
+- 补充：没有 `--a` 时，`<a>` 是 `tabcap record` 的包（`manifest.capture.via` 为 `record`）或没有一条 document / xhr / fetch 请求时，比全部请求；`<b>` 的候选同理，并且必须有响应状态。
 
 ## 59. 1.3-B `deps` 的来源覆盖响应头（12-17 作者定「做」；下列设计由主循环写、未逐条审，字段与细节按实现定案）
 

@@ -9,6 +9,7 @@ import { loadFamilies } from "../analyze/protection/registry.ts";
 import { find, renderFindText, type FindResult } from "../analyze/find.ts";
 import { appendFinding, appendFindings, type SavedFinding, type SavedFindings } from "../analyze/finding.ts";
 import { diff, renderDiffText, type DiffResult } from "../analyze/diff.ts";
+import { compare, renderCompareText, type CompareResult } from "../analyze/compare.ts";
 import { DepsGraph, depsFindings, depsOf, renderDepsText, type DepsResult } from "../analyze/deps.ts";
 import { chainOf, type ChainResult } from "../analyze/chain.ts";
 import { analyzeDossierMask, redactChain, redactDeps, redactDiff, redactDossier } from "../analyze/redact.ts";
@@ -166,3 +167,10 @@ export function analyzeShape(a: Record<string, unknown>): ShapeResult {
 export function analyzeSchemaDiff(a: Record<string, unknown>): SchemaDiffResult {
   return schemaDiff(str(a["old"]) ?? "", str(a["new"]) ?? "", { template: str(a["template"]), write: a["write"] === true, types: parseShapeTypes(str(a["types"])) });
 }
+
+/** `tabcap analyze compare <a> <b>`: offline, read-only (docs/04 §58). */
+export function analyzeCompare(a: Record<string, unknown>): CompareResult {
+  return compare(str(a["bundleA"]) ?? "", str(a["bundleB"]) ?? "", { a: str(a["requestA"]), b: str(a["requestB"]), allHeaders: a["allHeaders"] === true, reveal: a["reveal"] === true });
+}
+
+export const compareText = (r: CompareResult): string => renderCompareText(r);

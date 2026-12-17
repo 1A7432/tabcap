@@ -4,6 +4,7 @@
 import { createCipheriv, createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isRecord } from "../../src/shared/json.ts";
 
 const HOME = `<!doctype html><meta charset=utf-8><title>tabcap e2e home</title>
 <h1>Counter</h1>
@@ -3128,6 +3129,47 @@ export function startGapsSite(): GapsSite {
     },
   });
   return { origin: `http://127.0.0.1:${server.port}`, served, loginBodies, stop: () => server.stop(true) };
+}
+
+// ---------------------------------------------------------------- s84 request-compare (docs/04 §58, docs/05 s84)
+// One page whose button sends `POST /s84/f/list` with a JSON body, the header `x-flow: page` and the
+// session cookie `sid` (set when the page loads). `/s84/b/list` answers 403 whatever it gets;
+// `/s84/f/list` answers rows only when `from` and `to` are the empty string. `seen` is the site's own
+// record of every request it received (headers lowercased, the body as text): the oracle.
+export const COMPARE_BODY = { acct: "6001", from: "", to: "", page: 1 };
+export type CompareSeen = { n: number; method: string; path: string; headers: Record<string, string>; body: string };
+export type CompareSite = { origin: string; seen: CompareSeen[]; sid: string; stop: () => void };
+
+export function startCompareSite(): CompareSite {
+  const seen: CompareSeen[] = [];
+  const sid = createHash("sha256").update(`s84-${Date.now()}-${Math.random()}`).digest("hex").slice(0, 24);
+  const page = `<!doctype html><meta charset=utf-8><title>请求对比 s84</title>
+<button id=go>查询</button>
+<script>document.getElementById("go").onclick = () => fetch("/s84/f/list", { method: "POST", headers: { "content-type": "application/json", "x-flow": "page" }, body: JSON.stringify(${JSON.stringify(COMPARE_BODY)}) }).then((r) => r.json()).then((j) => { document.title = "rows " + j.rows.length; });</script>`;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: async (req) => {
+      const p = new URL(req.url).pathname;
+      const body = req.method === "GET" || req.method === "HEAD" ? "" : await req.text();
+      if (p.startsWith("/s84")) seen.push({ n: seen.length + 1, method: req.method, path: p, headers: Object.fromEntries(req.headers.entries()), body });
+      if (p === "/s84") return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "set-cookie": `sid=${sid}; Path=/` } });
+      if (p.startsWith("/s84/b/")) return new Response("<p>403 forbidden</p>", { status: 403, headers: { "content-type": "text/html; charset=utf-8" } });
+      if (p === "/s84/f/list" && req.method === "POST") {
+        let j: unknown = null;
+        try {
+          j = JSON.parse(body);
+        } catch {
+          j = null;
+        }
+        const o = isRecord(j) ? j : {};
+        const empty = o["from"] === "" && o["to"] === "";
+        return Response.json({ rows: empty ? [{ acct: "6001", amount: 100 }] : [] }, { headers: { "cache-control": "no-store" } });
+      }
+      return new Response("nf", { status: p === "/favicon.ico" ? 204 : 404 });
+    },
+  });
+  return { origin: `http://127.0.0.1:${server.port}`, seen, sid, stop: () => server.stop(true) };
 }
 
 // ---------------------------------------------------------------- s82 os-input (docs/16, docs/05 s82)

@@ -11,7 +11,8 @@
 // and text, keeping comparisons readable. An existing <redacted:…>,
 // <secret:…>, «r:…» or <masked> placeholder is left alone.
 //
-// Scope: analyze diff / deps / chain / recon, JSON and --text; --reveal turns
+// Scope: analyze diff / deps / chain / recon, JSON and --text (analyze compare
+// masks while it builds its rows, with the same AnalyzeRedactor, compare.ts); --reveal turns
 // it off. analyze shape emits no values except enum literals of non-sensitive
 // field names (shape.ts), and analyze find searches a text the caller supplied,
 // so neither is touched here.

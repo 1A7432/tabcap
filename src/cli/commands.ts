@@ -1171,6 +1171,21 @@ export const COMMANDS: CommandSpec[] = [
     example: "tabcap analyze diff ./b1 ./b2",
   },
   {
+    path: ["analyze", "compare"],
+    // not `a` / `b`: an MCP tool's properties are named after the flags (`--a`, `--b`), and two with one name are refused
+    pos: ["bundleA", "bundleB"],
+    flags: [
+      { flag: "--a", key: "requestA", kind: "string", help: "compare only this request of <a> (default: every document / xhr / fetch request; every request of a `tabcap record` bundle)", metavar: "r-N" },
+      { flag: "--b", key: "requestB", kind: "string", help: "compare with this request of <b> (default: the best-scoring one: method, host, path segments, query names, body fields; the later recording wins a tie)", metavar: "r-M" },
+      { flag: "--all-headers", key: "allHeaders", kind: "bool", help: "also compare host, content-length, connection, accept-encoding and pseudo headers (cookie is always compared as cookies)" },
+      { flag: "--text", key: "text", kind: "bool", help: "print a text report instead of JSON (the envelope's data is schema tabcap-compare/0)" },
+      REVEAL_ANALYZE,
+    ],
+    summary:
+      "what differs between a request of yours (bundle a, e.g. `tabcap record -o a -- curl …`) and the page's real request (bundle b): method, host, path segments, query, headers, cookies and body fields (JSON paths, form fields, multipart parts), only-a / only-b / different / type (\"1\" against 1); with no --b the best match in b is picked and scored; responses are listed (status, mime), not compared; values print as <redacted:…> unless --reveal; offline, read-only",
+    example: "tabcap analyze compare ./mine ./browser --a r-3",
+  },
+  {
     path: ["analyze", "deps"],
     pos: ["bundle"],
     flags: [
