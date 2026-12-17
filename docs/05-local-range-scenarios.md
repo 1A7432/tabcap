@@ -573,10 +573,10 @@
 
 ## 20.5 12-17 使用反馈的五项（12-17，P1）
 
-### s84 request-compare（P1；`04` §58；提案，未落地）
+### s84 request-compare（P1；`04` §58）
 - 靶场（`test/e2e/site.ts` 的 `startCompareSite`）：`/s84` 一页，按钮「查询」发 `POST /s84/f/list`，JSON 体 `{"acct":"6001","from":"","to":"","page":1}`，头 `x-flow: page`，带 cookie `sid`（进页时 `set-cookie`）。服务器：`/s84/f/list` 回 200 JSON；`/s84/b/list` 一律回 403（HTML）；`/s84/f/list` 的 `from` / `to` 不是空串时回 200 但 `rows: []`。靶场记下收到的每个请求（`seen`）。oracle：靶场的 `seen` 与它的两条规则。
 - 走法与 expected（`test/e2e/v13a.e2e.test.ts`）：
-  1. 浏览器录一次点击，得到包 B。用 `tabcap record -o <A1> -- curl …` 发「错路径」的请求（`POST /s84/b/list`，体相同，不带 `x-flow`、不带 cookie），得到 403。
+  1. 浏览器录一次点击，得到包 B。用 `tabcap record -o <A1> -- curl …` 发「错路径」的请求（`POST /s84/b/list`，体相同，不带 `x-flow`、不带 cookie），得到 403。curl 的其余请求头从靶场 `seen` 里页面那条请求原样抄（`user-agent`、`origin`、`referer`、`sec-*` 也默认会比，不抄就会各出一行 `different` / `only-b`）。
   2. `analyze compare A1 B`：自动配到 B 里的 `/s84/f/list`（`match.request` 是它，`why` 含方法与主机）；`differences` 恰好含 `path` 段 1（`b` 对 `f`）、`header` `x-flow`（`only-b`）、`cookie` `sid`（`only-b`）；`body` 没有差异，`same.body` 是 4；`responses.a.status` 403、`responses.b.status` 200。
   3. 再录 A2：路径对了，体里 `"from":"00","to":"00"`、`"page":"1"`（字符串）。`analyze compare A2 B --b <r>`：`body` 的 `$.from`、`$.to` 是 `different`（`a` 为 `00`、`b` 为空串），`$.page` 是 `type`（`string` 对 `number`），没有 `path` 差异。
   4. `--text` 的报告里有同样的三行；`sid` 的值不出现（`<redacted:…>`），`--reveal` 时出现。
@@ -692,7 +692,7 @@
 | s80 | gaps-small | 已落地 | `startGapsSite`：`/s80`、`/s80/big`、`/s80/login` | v12a | gaps54 |
 | s81 | page-hung | 未落地 | —（提案，`04` §55 待作者审） | — | — |
 | s82 | os-input | 已落地 | `startOsSite`：`/s82`、`/s82/frame` | v12c | osinput |
-| s84 | request-compare | 未落地 | —（提案，`04` §58） | — | — |
+| s84 | request-compare | 已落地 | `startCompareSite`：`/s84`、`/s84/f/list`、`/s84/b/list` | v13a | compare |
 | s85 | header-source | 未落地 | —（提案，`04` §59） | — | — |
 | s86 | dynamic-scripts | 未落地 | —（提案，`04` §60） | — | — |
 | s87 | host-budget | 未落地 | —（提案，`04` §61） | — | — |

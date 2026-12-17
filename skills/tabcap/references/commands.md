@@ -1197,6 +1197,24 @@ Example: `tabcap analyze diff ./b1 ./b2`
 | `--save` |  | append the result as a finding event to the first bundle |
 | `--reveal` |  | print recorded cookie / authorization / set-cookie / sensitive-named parameter values instead of <redacted:…> (only when the human asks) |
 
+### `tabcap analyze compare`
+
+what differs between a request of yours (bundle a, e.g. `tabcap record -o a -- curl …`) and the page's real request (bundle b): method, host, path segments, query, headers, cookies and body fields (JSON paths, form fields, multipart parts), only-a / only-b / different / type ("1" against 1); with no --b the best match in b is picked and scored; responses are listed (status, mime), not compared; values print as <redacted:…> unless --reveal; offline, read-only
+
+```
+tabcap analyze compare <bundleA> <bundleB> [--a r-N] [--b r-M] [--all-headers] [--text] [--reveal]
+```
+
+Example: `tabcap analyze compare ./mine ./browser --a r-3`
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--a <r-N>` |  | compare only this request of <a> (default: every document / xhr / fetch request; every request of a `tabcap record` bundle) |
+| `--b <r-M>` |  | compare with this request of <b> (default: the best-scoring one: method, host, path segments, query names, body fields; the later recording wins a tie) |
+| `--all-headers` |  | also compare host, content-length, connection, accept-encoding and pseudo headers (cookie is always compared as cookies) |
+| `--text` |  | print a text report instead of JSON (the envelope's data is schema tabcap-compare/0) |
+| `--reveal` |  | print recorded cookie / authorization / set-cookie / sensitive-named parameter values instead of <redacted:…> (only when the human asks) |
+
 ### `tabcap analyze deps`
 
 value-flow dependency graph: for every request input (query, body leaves, x-* / authorization headers, cookies) its source in earlier events (set-cookie, response body path, recorded fill / type, earlier request, constant, timestamp), else caller-input (paging, periods, search terms the caller picks) / computed-in-page / unrecorded; exact matches only (a header also without its Bearer / Basic / Token / JWT prefix or quotes), never guessed; request URLs print sensitive query values as <redacted:…> unless --reveal
