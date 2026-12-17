@@ -8,9 +8,12 @@
 // before the command path (main.ts), so it opens no `cmd` window in any
 // recording and is never refused while a session waits.
 
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { statusBudgets, type BudgetState } from "../budgets.ts";
+import { Store, storePath } from "../store/db.ts";
 import { cachedNames } from "../protection/live.ts";
-import { readConfigWarnings } from "../../shared/config.ts";
+import { readBudgets, readConfigWarnings, type HostBudget } from "../../shared/config.ts";
 import { TabcapError } from "../../shared/envelope.ts";
 import { withoutUrlCredentials } from "../../shared/launchargs.ts";
 import { isRecord } from "../../shared/json.ts";
@@ -100,7 +103,7 @@ export type StatusConfigError = { code: "bad-input" | "io"; message: string; nex
 
 export type StatusConfig = { warnings: string[]; error: StatusConfigError | null };
 
-export type StatusAnswer = StatusFacts & { config: StatusConfig; conflicts: StatusConflict[]; next: string | null };
+export type StatusAnswer = StatusFacts & { config: StatusConfig; conflicts: StatusConflict[]; next: string | null; budgets?: StatusBudget[] };
 
 /** The top-level `next` of a status answer (pure). */
 export function nextOf(f: StatusFacts, conflicts: readonly StatusConflict[]): string | null {
@@ -324,7 +327,22 @@ export function statusOf(d: Daemon, daemon: StatusDaemon): StatusAnswer {
   };
   const config = statusConfig(d.paths.configFile);
   const conflicts = conflictsOf(facts);
-  return { ...facts, config, conflicts, next: nextOf(facts, conflicts) };
+  return withBudgets({ ...facts, config, conflicts, next: nextOf(facts, conflicts) }, d.store, () => d.budgets.current(), d.budgetClock());
+}
+
+/** One host budget in `tabcap status` (docs/04 §61.3). */
+export type StatusBudget = BudgetState & { host: string; path: string | null; method: string | null };
+
+/**
+ * 1.3-D (docs/04 §61.3): `budgets`, one row per configured budget, absent when none is configured.
+ * A `budgets` value config.json cannot be read as is one more `config.warnings` line (the commands
+ * it refuses say the same as `bad-input`); a file that cannot be read at all is already `config.error`.
+ */
+export function withBudgets(a: StatusAnswer, store: Pick<Store, "budgetHitsSince"> | null, read: () => HostBudget[], now: number): StatusAnswer {
+  const b = statusBudgets(store, read, now);
+  if (b === null) return a;
+  if ("error" in b) return a.config.error !== null ? a : { ...a, config: { ...a.config, warnings: [...a.config.warnings, `${b.error.message}; page commands and fetches are refused until it is fixed`] } };
+  return { ...a, budgets: b.budgets };
 }
 
 /** `config` of a status answer: the file's warnings, or the error `readConfigRaw` gives for it (`bad-input` / `io`); any other error propagates. */
@@ -354,7 +372,20 @@ export function offlineStatus(configDir: string, listener: string): StatusAnswer
     handoff: [],
   };
   const conflicts = conflictsOf(facts);
-  return { ...facts, config, conflicts, next: nextOf(facts, conflicts) };
+  const answer: StatusAnswer = { ...facts, config, conflicts, next: nextOf(facts, conflicts) };
+  // The counts are in the store; without a daemon the CLI reads them itself (and only when the store exists).
+  const file = join(configDir, "config.json");
+  let store: Store | null = null;
+  try {
+    if (existsSync(storePath(configDir))) store = Store.open(configDir);
+  } catch {
+    store = null;
+  }
+  try {
+    return withBudgets(answer, store, () => readBudgets(file), Date.now());
+  } finally {
+    store?.close();
+  }
 }
 
 // ---------------------------------------------------------------- --text
@@ -409,6 +440,12 @@ export function renderStatusText(data: unknown): string {
       ...(strs(x["protection"]).length === 0 ? [] : [`protection ${strs(x["protection"]).join(", ")}`]),
     ];
     lines.push(`${txt(x["session"])}${typeof x["purpose"] === "string" ? ` (${x["purpose"]})` : ""}: ${parts.join(" · ")}`);
+  }
+  // 1.3-D: one line per host budget.
+  for (const b of recs(s["budgets"])) {
+    const scope = `${txt(b["host"])}${typeof b["path"] === "string" ? b["path"] : ""}${typeof b["method"] === "string" ? ` ${b["method"]}` : ""}`;
+    const until = typeof b["until"] === "number" ? ` · ${b["remaining"] === 0 ? "frees" : "oldest leaves"} ${new Date(b["until"]).toISOString()}` : "";
+    lines.push(`budget ${txt(b["name"])} (${scope}): ${txt(b["used"])}/${txt(b["limit"])} in ${txt(b["windowS"])} s${b["remaining"] === 0 ? " · USED UP" : ""}${until}`);
   }
   const conflicts = recs(s["conflicts"]);
   lines.push(conflicts.length === 0 ? "conflicts: none" : `conflicts (${conflicts.length}):`);

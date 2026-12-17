@@ -28,6 +28,7 @@ import {
   CONFIG_KEYS,
   type ConfigKeyInfo,
   configWarnings,
+  readBudgets,
   readChromeArgsConfig,
   readConfig,
   readConfigRaw,
@@ -76,6 +77,7 @@ const FULL = {
   handoff: { detectTakeover: false },
   protection: { live: false },
   replay: { rules: [] },
+  budgets: [{ name: "list-pages", host: "bank.example", path: "/api/list/**", method: "post", limit: 40, windowS: 3600, minIntervalMs: 5000 }],
 };
 
 describe("CONFIG_KEYS: the one key table", () => {
@@ -90,8 +92,8 @@ describe("CONFIG_KEYS: the one key table", () => {
         if (info.doc !== null) expect(info.doc).toMatch(/^§\d+(\.\d+)?$/);
       }
     }
-    expect(Object.keys(CONFIG_KEYS)).toHaveLength(17);
-    expect(keys).toBe(49);
+    expect(Object.keys(CONFIG_KEYS)).toHaveLength(18);
+    expect(keys).toBe(57);
   });
 
   test("a config.json with every key: no warnings, and every reader takes it", () => {
@@ -109,6 +111,7 @@ describe("CONFIG_KEYS: the one key table", () => {
     expect(readHandoffConfig(f)).toEqual({ detectTakeover: false });
     expect(readProtectionConfig(f)).toEqual({ live: false });
     expect(rulesFromConfig(f, "x").rules).toHaveLength(1);
+    expect(readBudgets(f)).toEqual([{ name: "list-pages", host: "bank.example", path: "/api/list/**", method: "POST", limit: 40, windowS: 3600, minIntervalMs: 5000 }]);
   });
 });
 

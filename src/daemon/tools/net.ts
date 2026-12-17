@@ -13,6 +13,7 @@ import { findRequestEvent, frameDetail, materialize, notFound, requestDetail, ss
 import { inlineBytes } from "../capture/ws.ts";
 import type { Daemon } from "../state.ts";
 import { noteAccountRequest } from "./pool.ts";
+import { noteBudgetRequest } from "../budgets.ts";
 import { checkSessionName, optBool, optStr, reqStr, type Args } from "./args.ts";
 import { bodySearchOf, charsetOf, decodeBody, netGrep, prettify, requestByUrl, searchBody } from "./netsearch.ts";
 import { splitLines } from "./textsearch.ts";
@@ -112,6 +113,8 @@ export async function netStart(d: Daemon, a: Args, session: string): Promise<unk
   rec = r;
   // 0.4-D: recorded requests count against the account's hourly budget (and the egress rotation trigger).
   r.onIndexed(() => noteAccountRequest(d, session));
+  // 1.3-D: document / xhr / fetch requests count against the host budgets they match (docs/04 §61).
+  r.onIndexed((e, ev) => noteBudgetRequest(d, r, e, ev));
   d.store?.noteBundle({ path: dir, site: bound?.site ?? null, sessionName: session });
   d.guard.watch(r);
   d.recorders.set(session, r);

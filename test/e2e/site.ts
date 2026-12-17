@@ -3367,3 +3367,38 @@ export function startSamplesSite(): SamplesSite {
     stop: () => server.stop(true),
   };
 }
+
+// ---------------------------------------------------------------- s87 host-budget (docs/04 §61, docs/05 s87)
+// A page whose button 「取页」 posts to the budgeted list API, another API on the same host, a static image,
+// and a page that posts to the list API by itself every 300 ms (the page going past a budget). The range
+// counts every request it receives per path (`hits`): that is the oracle for "nothing was sent".
+export const BUDGET_TITLE = "预算 s87";
+export type BudgetSite = { origin: string; hits: Map<string, number>; stop: () => void };
+
+export function startBudgetSite(): BudgetSite {
+  const hits = new Map<string, number>();
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+  const page = `<!doctype html><meta charset=utf-8><title>${BUDGET_TITLE}</title>
+<img src="/s87/a.png" alt="图">
+<button id=load onclick="fetch('/s87/api/list',{method:'POST'}).then(r=>r.json()).then(j=>{document.getElementById('out').textContent='n '+j.n})">取页</button>
+<div id=out></div>`;
+  const auto = `<!doctype html><meta charset=utf-8><title>${BUDGET_TITLE} auto</title>
+<div id=out></div>
+<script>setInterval(() => fetch('/s87/api/list', {method: 'POST'}).then((r) => r.json()).then((j) => { document.getElementById('out').textContent = 'n ' + j.n; }), 300);</script>`;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req) => {
+      const p = new URL(req.url).pathname;
+      const n = (hits.get(p) ?? 0) + 1;
+      hits.set(p, n);
+      const html = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" };
+      if (p === "/s87") return new Response(page, { headers: html });
+      if (p === "/s87/auto") return new Response(auto, { headers: html });
+      if (p === "/s87/api/list" || p === "/s87/api/other") return Response.json({ n }, { headers: { "cache-control": "no-store" } });
+      if (p === "/s87/a.png") return new Response(png, { headers: { "content-type": "image/png", "cache-control": "no-store" } });
+      return new Response("nf", { status: p === "/favicon.ico" ? 204 : 404 });
+    },
+  });
+  return { origin: `http://127.0.0.1:${server.port}`, hits, stop: () => server.stop(true) };
+}

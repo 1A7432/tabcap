@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { TabcapError } from "../../shared/envelope.ts";
 
 export const STORE_FILE = "state.db";
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** Site names are what secret refs use (`<site>.password`), so they stay ref-safe. */
 const SITE_NAME = /^[A-Za-z0-9_-]{1,64}$/;
@@ -110,6 +110,21 @@ export const MIGRATIONS: readonly string[] = [
    ALTER TABLE guard_counters ADD COLUMN window_start INTEGER;
    ALTER TABLE guard_counters ADD COLUMN logins INTEGER NOT NULL DEFAULT 0;
    CREATE UNIQUE INDEX guard_counters_account ON guard_counters (site, account, window_start) WHERE account IS NOT NULL;`,
+  // 4 (1.3-D, docs/04 §61, additive only): host budget hits. One row per counted request (or per
+  // `tabcap fetch` admitted before it is sent: `reservation` names it until the recording writes it).
+  // Rows keep host / path / method, not the budget name: a budget is counted by matching its current
+  // definition, so a renamed budget keeps its count. Rows older than the longest window are dropped.
+  `CREATE TABLE budget_hits (
+     id INTEGER PRIMARY KEY,
+     at INTEGER NOT NULL,
+     host TEXT NOT NULL,
+     path TEXT NOT NULL,
+     method TEXT NOT NULL,
+     session_name TEXT,
+     reservation TEXT
+   );
+   CREATE INDEX budget_hits_at ON budget_hits (at);
+   CREATE INDEX budget_hits_reservation ON budget_hits (reservation) WHERE reservation IS NOT NULL;`,
 ];
 
 export type SiteRow = { name: string; entryUrl: string; domains: string[]; notes: string | null; created: number };
@@ -128,6 +143,8 @@ export type GuardCounter = { site: string; sessionName: string; loginAttempts: n
 export type RequestCounter = { site: string; scope: string; requests: number; lastRequestAt: number | null };
 /** A `sessions` row: the cookies saved for a site's account (session stop / handoff continue of a site-bound session); `verifiedAt` is reserved and always null (nothing writes it yet). */
 export type SavedSession = { site: string; username: string; cookies: unknown; savedAt: number | null; verifiedAt: number | null };
+/** One counted request of a host budget (docs/04 §61): when, and what it was (host lowercase, path without the query, method uppercase). */
+export type BudgetHit = { at: number; host: string; path: string; method: string };
 export type BundleRow = { path: string; site: string | null; sessionName: string | null; created: number; finished: number | null };
 
 // ---- 0.4-D pools (docs/08 §3 0.4, owner design 10-16) ---------------------
@@ -320,6 +337,9 @@ export class Store {
     for (const side of ["-wal", "-shm", "-journal"]) if (existsSync(path + side)) checkPrivate(path + side, 0o600, false);
     const db = new Database(path, { create: false, strict: true });
     db.exec("PRAGMA foreign_keys = ON");
+    // 1.3-D: the daemon and `replay check --live` both count budget hits; a write that meets the
+    // other's lock waits a moment instead of failing (a lost hit would let one request too many through).
+    db.exec("PRAGMA busy_timeout = 2000");
     const s = new Store(path, db);
     try {
       s.migrate(now);
@@ -676,6 +696,38 @@ export class Store {
   /** Count one login attempt of the account. */
   noteAccountLogin(site: string, username: string, now = Date.now()): AccountCounter {
     return this.bumpAccount(site, username, "logins", now);
+  }
+
+  // ---- host budgets (1.3-D, docs/04 §61) ----------------------------------
+
+  /** Budget hits at or after `since` (oldest first). */
+  budgetHitsSince(since: number): BudgetHit[] {
+    const rows = this.db.query("SELECT at, host, path, method FROM budget_hits WHERE at >= ?1 ORDER BY at, id").all(since) as Record<string, unknown>[];
+    return rows.map((r) => ({ at: Number(r["at"]), host: String(r["host"]), path: String(r["path"]), method: String(r["method"]) }));
+  }
+
+  /** Count one request (`reservation`: a `tabcap fetch` admitted and not yet recorded); rows past `keepMs` go. */
+  noteBudgetHit(h: BudgetHit & { session: string | null; reservation: string | null }, keepMs: number): void {
+    this.db.query("INSERT INTO budget_hits (at, host, path, method, session_name, reservation) VALUES (?1, ?2, ?3, ?4, ?5, ?6)").run(h.at, h.host, h.path, h.method, h.session, h.reservation);
+    this.db.query("DELETE FROM budget_hits WHERE at < ?1").run(h.at - keepMs);
+  }
+
+  /** The recording wrote the request a reservation stood for: it stays counted, once. False when there was none. */
+  confirmBudgetReservation(reservation: string): boolean {
+    return this.db.query("UPDATE budget_hits SET reservation = NULL WHERE id = (SELECT id FROM budget_hits WHERE reservation = ?1 ORDER BY id LIMIT 1)").run(reservation).changes > 0;
+  }
+
+  /** The reserved request was not sent after all. */
+  dropBudgetReservation(reservation: string): void {
+    this.db.query("DELETE FROM budget_hits WHERE reservation = ?1").run(reservation);
+  }
+
+  /**
+   * `fn` inside one write transaction taken before it reads (BEGIN IMMEDIATE): a check and the hit it
+   * writes cannot interleave with another process's (replay check --live next to the daemon).
+   */
+  budgetTransaction<T>(fn: () => T): T {
+    return this.db.transaction(fn).immediate();
   }
 
   /** Test / diagnostics: table names in the file. */

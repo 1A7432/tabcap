@@ -15,6 +15,7 @@ import { Guard } from "./guard.ts";
 import { Secrets } from "./secrets.ts";
 import type { Store } from "./store/db.ts";
 import { Pool } from "./pool/runtime.ts";
+import { BudgetConfig } from "./budgets.ts";
 import { HostLimiter } from "./fetch/limiter.ts";
 import { DecodeHost } from "./hooks/decode.ts";
 import { siteRulesFor } from "./siterules.ts";
@@ -126,6 +127,7 @@ export class Daemon {
       },
     });
     this.guard.recorder = (s) => this.recorders.get(s);
+    this.budgets = new BudgetConfig(paths.configFile);
     // Trace mode skips debugger pauses while a session waits for the human (0.4-F).
     this.guard.onState((s, state) => {
       void this.tracers
@@ -140,6 +142,11 @@ export class Daemon {
 
   /** Per-host pacing of `tabcap fetch` (0.6-A, config.json `fetch`). */
   readonly fetchLimiter = new HostLimiter();
+
+  /** 1.3-D host request budgets (config.json `budgets`, docs/04 §61), read at every decision. */
+  readonly budgets: BudgetConfig;
+  /** The clock budget hits are stamped and windows are measured with (unit tests set a fake one). */
+  budgetClock: () => number = () => Date.now();
 
   /** Re-read the store's secrets so replacement covers sites added since (`tabcap site add` runs in the CLI). */
   refreshSecrets(): void {

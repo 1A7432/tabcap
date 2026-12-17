@@ -86,8 +86,8 @@ describe("store migration 3 (additive)", () => {
     chmodSync(storePath(cfg), 0o600);
     const s = Store.open(cfg);
     expect(s.schemaVersion).toBe(SCHEMA_VERSION);
-    expect(SCHEMA_VERSION).toBe(3);
-    expect(s.tables()).toEqual(["accounts", "bundles", "guard_counters", "login_recipes", "meta", "proxies", "sessions", "sites"]);
+    expect(SCHEMA_VERSION).toBe(4);
+    expect(s.tables()).toEqual(["accounts", "budget_hits", "bundles", "guard_counters", "login_recipes", "meta", "proxies", "sessions", "sites"]);
     expect(s.account("example", "alice")).toEqual({ site: "example", username: "alice", proxy: null, state: "active", coolUntil: null, lastUsedAt: null, failStreak: 0, lastFailAt: null, created: 6 });
     expect(s.secretValue("example", "password")).toBe("Old-Pass-12");
     expect(s.guardCounter("example", "s1").loginAttempts).toBe(1);

@@ -26,6 +26,8 @@ import { TEXT_ACTIONS } from "./tools/registry.ts";
 import { scrubValue } from "./secrets.ts";
 import { listen, newToken, type Listening } from "./listener.ts";
 import { budgetBlock } from "./tools/pool.ts";
+import { hostBudgetBlock, navBudgetFields } from "./budgets.ts";
+import type { Tabs } from "./browser/targets.ts";
 import { CdpClosedError, CdpError, CdpTimeoutError } from "./transport/direct/cdp.ts";
 import { TRACE_PAUSED_NOTE } from "./trace/tracer.ts";
 import { statusOf, type StatusDaemon } from "./tools/status.ts";
@@ -108,14 +110,15 @@ export async function handleCommand(d: Daemon, body: unknown, shutdown: () => vo
   // docs/05 s15: while the session waits for the human, nothing acts on the page.
   const blockedBy = d.guard.blocking(session, action, typeof args["url"] === "string" ? args["url"] : null);
   if (blockedBy !== null) await d.guard.shotTaken(blockedBy.session);
-  // 0.4-D: an account over its configured hourly budget does not act on pages either.
-  const overBudget = blockedBy === null ? budgetBlock(d, session, action) : null;
   // docs/04 §52.2: a tab someone else navigated is not acted on until the session acknowledges it.
   const tabsNow = d.browser?.tabs ?? null;
   const tabArg = action !== "tab.close" && action !== "tab.use" && typeof args["tab"] === "string" ? args["tab"] : null;
   // docs/04 §52.3: `--target` reads a tab that is not the session's: no session tab is involved.
   const viewing = typeof args["target"] === "string";
   const currentTab = () => (viewing ? null : (tabArg ?? tabsNow?.session(session)?.current ?? null));
+  // 1.3-D (docs/04 §61): a used-up host budget refuses page commands on its host and navigations to what it limits;
+  // 0.4-D: an account over its configured hourly budget does not act on pages either (the host budget is reported first).
+  const overBudget = blockedBy === null ? (hostBudgetBlock(d, session, action, args, budgetTabUrl(tabsNow, action === "navigate" && args["newTab"] === true ? null : currentTab())) ?? budgetBlock(d, session, action)) : null;
   const changedTabId = action === "tab.use" ? (typeof args["tab"] === "string" ? args["tab"] : null) : currentTab();
   const changedTab = changedTabId === null ? undefined : tabsNow?.tabs.get(changedTabId);
   const change = changedTab !== undefined && changedTab.session === session && !changedTab.closed ? (tabsNow?.changedOf(changedTab.id) ?? null) : null;
@@ -155,16 +158,18 @@ export async function handleCommand(d: Daemon, body: unknown, shutdown: () => vo
     const tabNow = BLOCKED_WHILE_WAITING.has(action) ? currentTab() : null;
     const recNow = d.recorders.get(session);
     if (tabNow !== null && recNow !== undefined) await recNow.documentsIndexed(tabNow, GUARD_JUDGE_MS);
+    // 1.3-D (docs/04 §61.3): navigations say what is left of the budgets their URL matches (after their document was counted).
+    const answered = NAV_ACTIONS.has(action) && isRecord(out) ? { ...out, ...navBudgetFields(d, session, [navUrlOf(action, args), typeof out["url"] === "string" ? out["url"] : null]) } : out;
     const h = d.guard.get(session);
     if (h !== null && h.state === "waiting" && h.since >= started && BLOCKED_WHILE_WAITING.has(action)) {
       // This very command ran into the challenge: stop here, with its own result attached
       // (0.7-E: and with the screenshot, which the tab takes once this command let go of it).
       await d.guard.shotTaken(session);
       env = toFail(waitingError(h));
-      if (!env.ok) env.error["result"] = out;
+      if (!env.ok) env.error["result"] = answered;
     } else {
       const notice = action.startsWith("handoff.") ? null : (d.guard.waitingNotice(session) ?? d.guard.takeNotice(session));
-      env = ok(notice !== null && isRecord(out) ? { ...out, handoff: notice } : out);
+      env = ok(notice !== null && isRecord(answered) ? { ...answered, handoff: notice } : answered);
     }
   } catch (e) {
     env = toEnvelope(e);
@@ -197,6 +202,20 @@ export async function handleCommand(d: Daemon, body: unknown, shutdown: () => vo
     }
   }
   return env;
+}
+
+/** The URL of the tab a command acts on, for the host budgets (null: no such tab). */
+function budgetTabUrl(tabs: Pick<Tabs, "tabs"> | null, id: string | null): string | null {
+  const t = id === null ? undefined : tabs?.tabs.get(id);
+  return t === undefined || t.closed ? null : t.url;
+}
+
+/** The navigation commands whose answers carry host budgets (docs/04 §61.3). */
+const NAV_ACTIONS: ReadonlySet<string> = new Set(["navigate", "reload", "go"]);
+
+/** The URL a navigation command was asked to load: navigate's argument; reload and go: null (the answer's url is where the tab is). */
+function navUrlOf(action: string, args: Record<string, unknown>): string | null {
+  return action === "navigate" && typeof args["url"] === "string" ? args["url"] : null;
 }
 
 /**
