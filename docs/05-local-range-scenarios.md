@@ -604,10 +604,10 @@
   7. `net stop` 后证据包里 `script` 事件的 `blob` 都读得到，`sha256` 对得上。
 - 不在靶场里的【待验】：真实站点上的体量与反调试；`debugger;` 在 `setSkipAllPauses` 下的耗时差（本场景量一次写进 NOTES，不作断言）。
 
-### s87 host-budget（P1；`04` §61；提案，未落地）
+### s87 host-budget（P1；`04` §61）
 - 靶场（`startBudgetSite`）：`/s87` 一页，按钮「取页」发 `POST /s87/api/list`，另有 `/s87/api/other`、静态图片 `/s87/a.png`，以及每 300 ms 自动发一次 `/s87/api/list` 的页面 `/s87/auto`。靶场数每条路径收到的请求数（`hits`）。测试在自己的 `TABCAP_HOME` 的 `config.json` 里写 `budgets: [{name:"s87-list", host:<靶场主机>, path:"/s87/api/list", limit:3, windowS:60, minIntervalMs:0}]`。oracle：靶场的 `hits`。
 - 走法与 expected（`test/e2e/v13d.e2e.test.ts`）：
-  1. 录制中 `fetch` 匹配的 URL 三次：回答的 `budget.remaining` 依次是 2、1、0；`fetch /s87/api/other` 的回答没有 `budget`；图片不计。
+  1. 录制中 `fetch` 匹配的 URL 三次：回答的 `budget.remaining` 依次是 2、1、0；`fetch /s87/api/other` 的回答没有 `budget`；图片不计（预算带 path，图片本来就不匹配；类型过滤由单测 `budgets` 用只配主机的预算验证）。测试配置另写 `fetch.minIntervalMs: 0`，好让 1–4 步都落在 60 s 窗口里。
   2. 第四次 `fetch`：`guard.budget`，`error.until` 在 60 s 之内，靶场的 `hits` 仍是 3（什么都没发）。
   3. 此时 `click 取页`：`guard.budget`，`hits` 仍是 3；`snapshot` 照常。`navigate` 到 `/s87/api/list`：拒绝；`navigate` 到 `/s87/api/other`：标签不在受限状态之外的规则不拦它（主机匹配但路径不匹配的 `navigate` 放行）。
   4. `status` 有 `budgets`，`s87-list` 的 `used` 是 3；重启守护进程后仍是 3。
@@ -695,7 +695,7 @@
 | s84 | request-compare | 已落地 | `startCompareSite`：`/s84`、`/s84/f/list`、`/s84/b/list` | v13a | compare |
 | s85 | header-source | 已落地 | `startHeaderSourceSite`：`/s85`、`/s85/batch`、`/s85/poll`、`/s85/redirect`、`/s85/landed`、`/s85/use` | v13b | deps、replay-chain |
 | s86 | dynamic-scripts | 未落地 | —（提案，`04` §60） | — | — |
-| s87 | host-budget | 未落地 | —（提案，`04` §61） | — | — |
+| s87 | host-budget | 已落地 | `startBudgetSite`：`/s87`、`/s87/{auto,a.png}`、`/s87/api/{list,other}` | v13d | budgets |
 | s88 | paired-samples | 已落地 | `startSamplesSite`：`/s88/`、`/s88/outer.js`、`/s88/api` | v13e | samples |
 
 空号：

@@ -565,14 +565,17 @@ export type ConfirmFields = {
   producesFinding: string | null;
 };
 
-/** §4.2 `guard` budget details: the hourly request budget (0.4-D), failed logins, the login limit (§30). */
+/** §4.2 `guard` budget details: the hourly request budget (0.4-D), failed logins, the login limit (§30), host budgets (§61). */
 export type GuardBudgetDetail =
   | { rule: "requests-per-hour"; requests: number; limit: number; windowStart: number; decision: "limit-reached" }
   | { rule: "requests-per-hour"; requests: number; limit: number; windowStart: number; decision: "refused"; action: string }
   | { rule: "failed-logins"; failures: number | null; limit: number; decision: "refused" | "needs-human" }
-  | { rule: "login-limit"; attempts: number; limit: number; decision: "allowed" | "confirmed" | "refused" };
+  | { rule: "login-limit"; attempts: number; limit: number; decision: "allowed" | "confirmed" | "refused" }
+  // 1.3-D (§61): a host budget (config.json `budgets`); `request` is the r-N that used it up or went over, `action` the refused command.
+  | { rule: "host-budget"; budget: string; used: number; limit: number; windowS: number; decision: "limit-reached" | "refused" | "over"; action?: string; request?: string };
 
-export type GuardBudgetFields = { event: "budget"; site: string; account: string | null; detail: GuardBudgetDetail };
+/** `site` / `account` are null for a host budget (it belongs to no store site or account). */
+export type GuardBudgetFields = { event: "budget"; site: string | null; account: string | null; detail: GuardBudgetDetail };
 
 /** §4.2: a verify page tripped the breaker (0.3-A); `coolUntil` when the account started cooling (0.4-D). */
 export type GuardVerifyBreakerFields = {

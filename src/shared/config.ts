@@ -267,6 +267,79 @@ export function readFetchConfig(file: string, site: string | null): FetchConfig 
   return fetchConfigFrom(readConfigRaw(file), site);
 }
 
+// ------------------------------------------------------------ host budgets (1.3-D)
+
+/**
+ * `config.json` `budgets` (docs/04 §61): request budgets per host (and path /
+ * method), counted over a sliding window across every session and account.
+ * `host` is lowercase, `*.example.com` covers the subdomains (not the bare
+ * domain); `path` is a glob on the URL path (`*` stays inside one segment,
+ * `**` crosses `/`); `method` is uppercase. A wrong entry is `bad-input`
+ * naming the entry and the key; a key a budget does not have is refused too
+ * (a typo must not silently drop a limit).
+ */
+export type HostBudget = { name: string; host: string; path: string | null; method: string | null; limit: number; windowS: number; minIntervalMs: number | null };
+
+export const BUDGET_WINDOW_DEFAULT_S = 3600;
+export const BUDGET_WINDOW_MIN_S = 60;
+export const BUDGET_WINDOW_MAX_S = 86_400;
+const BUDGET_NAME = /^[a-z0-9-]{1,40}$/;
+const BUDGET_HOST = /^(\*\.)?[a-z0-9_-]+(\.[a-z0-9_-]+)*$/;
+const BUDGET_PATH_MAX = 512;
+
+const badBudget = (where: string, want: string) => new TabcapError("bad-input", `config.json ${where} is invalid`, `Set ${where} to ${want} (docs/04 §61); until it is fixed, commands that act on pages and \`tabcap fetch\` are refused.`);
+
+/** Parse `budgets`; absent or null is no budget. */
+export function parseBudgets(raw: unknown): HostBudget[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw badBudget("budgets", "a list of budgets [{name, host, path?, method?, limit, windowS?, minIntervalMs?}]");
+  const out: HostBudget[] = [];
+  raw.forEach((e: unknown, i: number) => {
+    const at = `budgets[${i}]`;
+    if (!isRecord(e)) throw badBudget(at, "an object {name, host, path?, method?, limit, windowS?, minIntervalMs?}");
+    for (const k of Object.keys(e)) {
+      if (keyInfo("budgets[]", k) !== undefined) continue;
+      const near = didYouMean(k, "budgets[]");
+      throw new TabcapError("bad-input", `config.json ${at}.${step(k)} is not a key of a budget${near === null ? "" : ` (did you mean ${near}?)`}`, `A budget has ${layerKeys("budgets[]").join(", ")}; fix the key (docs/04 §61).`);
+    }
+    const name = e[cfgKey("budgets[]", "name")];
+    if (typeof name !== "string" || !BUDGET_NAME.test(name)) throw badBudget(`${at}.name`, "a name of 1 to 40 characters a-z, 0-9 and '-'");
+    if (out.some((b) => b.name === name)) throw new TabcapError("bad-input", `config.json ${at}.name: budget ${name} is defined twice`, "Give every budget its own name (docs/04 §61).");
+    const host = e[cfgKey("budgets[]", "host")];
+    if (typeof host !== "string" || !BUDGET_HOST.test(host.toLowerCase()) || host.length > 253) throw badBudget(`${at}.host`, 'a host name ("bank.example") or "*.example.com" for its subdomains, without scheme, port or path');
+    const path = e[cfgKey("budgets[]", "path")];
+    if (path !== undefined && path !== null && (typeof path !== "string" || !path.startsWith("/") || path.length > BUDGET_PATH_MAX || /[?#\s]|\*{3,}/.test(path))) {
+      throw badBudget(`${at}.path`, "a URL path starting with / (no query, no spaces; * inside one segment, ** across /), or leave it out for every path");
+    }
+    const method = e[cfgKey("budgets[]", "method")];
+    if (method !== undefined && method !== null && (typeof method !== "string" || !/^[A-Za-z]{1,16}$/.test(method))) throw badBudget(`${at}.method`, 'an HTTP method ("POST"), or leave it out for every method');
+    const limit = e[cfgKey("budgets[]", "limit")];
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 1_000_000) throw badBudget(`${at}.limit`, "a positive integer (at most 1000000)");
+    const w = e[cfgKey("budgets[]", "windowS")];
+    if (w !== undefined && w !== null && (typeof w !== "number" || !Number.isInteger(w) || w < BUDGET_WINDOW_MIN_S || w > BUDGET_WINDOW_MAX_S)) throw badBudget(`${at}.windowS`, `an integer number of seconds from ${BUDGET_WINDOW_MIN_S} to ${BUDGET_WINDOW_MAX_S}`);
+    const iv = e[cfgKey("budgets[]", "minIntervalMs")];
+    if (iv !== undefined && iv !== null && (typeof iv !== "number" || !Number.isInteger(iv) || iv < 0 || iv > 3_600_000)) throw badBudget(`${at}.minIntervalMs`, "an integer number of ms (0 to 3600000), or leave it out");
+    out.push({
+      name,
+      host: host.toLowerCase(),
+      path: typeof path === "string" ? path : null,
+      method: typeof method === "string" ? method.toUpperCase() : null,
+      limit,
+      windowS: typeof w === "number" ? w : BUDGET_WINDOW_DEFAULT_S,
+      minIntervalMs: typeof iv === "number" ? iv : null,
+    });
+  });
+  return out;
+}
+
+export function budgetsFrom(raw: Record<string, unknown>): HostBudget[] {
+  return parseBudgets(raw[cfgKey("", "budgets")]);
+}
+
+export function readBudgets(file: string): HostBudget[] {
+  return budgetsFrom(readConfigRaw(file));
+}
+
 // ------------------------------------------------------------ record (0.6-I)
 
 /** `config.json` `record: {bodies: "all"|"api"|"api+script"|"none"}`: the default of `net start --bodies`. */
@@ -497,6 +570,16 @@ export const CONFIG_KEYS = {
     protection: { type: "object", default: "—", about: "the live protection-family probe", doc: "§41.3" },
     actions: { type: "object", default: "—", about: "defaults of the action commands (click, fill, type, press, select, navigate)", doc: "§53.7" },
     replay: { type: "object ({rules: [...]})", default: "—", about: "replay key rules for every bundle, after the site's own", doc: "§31" },
+    budgets: { type: "budget[] ({name, host, limit, ...})", default: "[]", about: "request budgets per host / path / method over a sliding window, for every session and account; a used-up budget refuses `tabcap fetch`, navigations to it and page commands on its host", doc: "§61" },
+  },
+  "budgets[]": {
+    name: { type: "string ([a-z0-9-], 1–40)", default: "—", about: "required; the budget's name in answers, `status` and `guard` events; unique", doc: "§61" },
+    host: { type: 'string ("bank.example" | "*.example.com")', default: "—", about: "required; the host name, or `*.` for its subdomains (not the bare domain); any port", doc: "§61" },
+    path: { type: "string (glob)", default: "—", about: "absent: every path; a URL path glob, case ignored: `*` inside one segment, `**` across `/` (a trailing `/**` also covers the path itself); the query is not looked at", doc: "§61" },
+    method: { type: "string", default: "—", about: "absent: every method; else only requests of this HTTP method count", doc: "§61" },
+    limit: { type: "integer (1–1000000)", default: "—", about: "required; requests allowed inside the window", doc: "§61" },
+    windowS: { type: "integer (s, 60–86400)", default: shown(BUDGET_WINDOW_DEFAULT_S), about: "length of the sliding window", doc: "§61" },
+    minIntervalMs: { type: "integer (ms, 0–3600000)", default: "—", about: "raises the pacing floor of `tabcap fetch` (and `replay check --live`) to this URL; requests still wait, they are not refused", doc: "§61" },
   },
   chrome: {
     executablePath: { type: "string", default: "—", about: "the Chrome for Testing binary, written by `tabcap setup`; `--executable-path` and `$TABCAP_CHROME` come first", doc: null, kind: "string" },
@@ -623,7 +706,8 @@ function unknownKey(path: string, k: string, layer: ConfigLayer): string {
   const near = didYouMean(k, layer);
   if (near !== null) return `config.json: unknown key ${path} (did you mean ${near}?)`;
   const lk = k.toLowerCase();
-  const elsewhere = Object.keys(CONFIG_KEYS).filter((l): l is ConfigLayer => isLayer(l) && l !== layer && layerKeys(l).some((x) => x.toLowerCase() === lk));
+  // The keys of a list entry (`budgets[]`) are checked by that list's reader, which names them itself.
+  const elsewhere = Object.keys(CONFIG_KEYS).filter((l): l is ConfigLayer => isLayer(l) && l !== layer && !l.endsWith("[]") && layerKeys(l).some((x) => x.toLowerCase() === lk));
   return elsewhere.length === 0 ? `config.json: unknown key ${path}` : `config.json: unknown key ${path} (known under ${elsewhere.map(layerName).join(", ")})`;
 }
 

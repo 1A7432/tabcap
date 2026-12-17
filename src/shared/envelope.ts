@@ -29,7 +29,7 @@ export type ErrorCode =
   | "tab-changed" // docs/04 §52.2: someone else (another tool, a person) navigated this session's tab; `tab select` acknowledges, `navigate` goes back
   | "tab-taken" // docs/04 §52.4: another session took this tab with `tab adopt`; `tab adopt` takes it back
   | "guard.login-limit" // a second login attempt in the same session (docs/06 A6.2); --confirm overrides
-  | "guard.budget" // the account used its configured hourly request budget (config.json pool.budget); page commands wait for the next hour
+  | "guard.budget" // the account used its configured hourly request budget (config.json pool.budget), or a host budget is used up (config.json budgets, docs/04 §61: `budget`, `until`); wait until then or ask the human
   | "guard.stopped" // a `tabcap fetch` stop rule fired on this site; further fetches wait for `tabcap guard resume --site <s>`
   | "fetch.stopped" // this fetch's response tripped a stop rule (it is recorded; the site is now stopped)
   | "fetch.blocked" // the page's CORS rules blocked this fetch (the console reason is attached)

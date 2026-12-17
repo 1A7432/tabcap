@@ -31,6 +31,7 @@ import { helperResultOf, helperSource, type HelperResult } from "../fetch/helper
 import { firstStop, parseStopRule, type StopRule } from "../fetch/stoprules.ts";
 import { FETCH_USAGE, parseFetchSpec, targetUrl, type FetchCredentials, type FetchSpec } from "../fetch/spec.ts";
 import { allSiteRules } from "../siterules.ts";
+import { admitFetch, budgetReq, dropFetchReservation, fetchBudgetFields, fetchBudgetPrecheck, pacedBy } from "../budgets.ts";
 import { siteOf } from "../../shared/sites.ts";
 import { exportBody } from "./bodyexport.ts";
 import { decodeBody } from "./netsearch.ts";
@@ -445,12 +446,19 @@ async function fetchSpec(d: Daemon, b: FetchBrowser, a: Args, session: string, c
   refuseWhileWaiting(d, session, target.href);
   const stopped = d.guard.fetchStopOf(where.key);
   if (stopped !== null) throw fetchStoppedError(stopped);
+  // 1.3-D (docs/04 §61): a used-up host budget refuses before the turn is waited for; a budget's
+  // minIntervalMs raises the host's pacing floor for this request (it waits, it is not refused).
+  const breq = budgetReq(target.href, spec.method);
+  const budgetFloor = breq === null ? null : fetchBudgetPrecheck(d, session, breq);
+  const pace = pacedBy(cfg, budgetFloor);
   const started = Date.now();
   const deadline = started + spec.timeoutMs;
-  const slot = await d.fetchLimiter.acquire(target.host, cfg, deadline);
+  const slot = await d.fetchLimiter.acquire(target.host, pace, deadline);
   const fetchId = `${cmd ?? "c-0"}:f-${k}`;
   let releaseStage: (() => Promise<void>) | null = null;
   let recorded: FetchRecord | null = null;
+  let reserved: string | null = null;
+  let maybeSent = false;
   // 0.6-I: --stop-on is the per-call override of the site's guard.stopOn (the site's non-2xx counter still counts).
   const releaseOverride = spec.stopOn.length > 0 ? d.guard.overrideSiteRules(fetchId) : null;
   // 0.7.5-A: --end-on joins the site's endOn in the guard's check of this fetch's response.
@@ -465,11 +473,22 @@ async function fetchSpec(d: Daemon, b: FetchBrowser, a: Args, session: string, c
     }
     const again = d.guard.fetchStopOf(where.key);
     if (again !== null) throw fetchStoppedError(again);
+    // 1.3-D: admitted against the host budgets and counted in one store transaction, or refused with nothing sent.
+    if (breq !== null) {
+      try {
+        reserved = admitFetch(d, rec, breq, fetchId);
+      } catch (e) {
+        slot.cancel();
+        throw e;
+      }
+    }
     const same = originOf(tab.url) === target.origin;
     const reg: FetchReg = { fetchId, cmd, sessionId: tab.sessionId, marker: same ? fetchId : null, fnName: `__tabcap_fetch_${randomBytes(4).toString("hex")}_${k}`, scriptId: null, credentials: spec.credentials };
     rec.expectFetch(reg);
     if (same) releaseStage = await rec.holdRequestStage(tab.sessionId);
     const consoleSince = Date.now();
+    // From here the request may be on its way: a reservation stays counted whatever happens next.
+    maybeSent = true;
     const helper = await runHelper(b.t, tab, reg, spec, target, Math.max(1, deadline - Date.now()));
     recorded = await rec.waitFetch(fetchId, helper.ok ? Math.max(500, deadline - Date.now()) : FAILED_GRACE_MS);
     if (!helper.ok) {
@@ -499,7 +518,9 @@ async function fetchSpec(d: Daemon, b: FetchBrowser, a: Args, session: string, c
     if (recorded === null) {
       throw new TabcapError("internal", `the page got the response of ${fetchId} (HTTP ${helper.status}) but the recording has no request for it`, "Run `tabcap net list` to look for it; rerun with TABCAP_LOG=debug and report the output.", { fetchId });
     }
-    const env = buildEnvelope(d, rec, recorded, { fetchId, waitedMs: slot.waitedMs, spec });
+    const built = buildEnvelope(d, rec, recorded, { fetchId, waitedMs: slot.waitedMs, spec });
+    // docs/04 §61.3: what is left of the budgets the URL matches, after this request.
+    const env = breq === null ? built : { ...built, data: { ...built.data, ...fetchBudgetFields(d, breq) } };
     // docs/04 §8.3: a json: rule's detail on a sensitive name is shown as <redacted:name> unless reveal (the guard events keep it)
     const shown = (detail: string): string => (spec.reveal ? detail : redactRuleDetail(detail, { scrub: (s) => d.secrets.scrub(s) }));
     // 0.7.5-A: an end rule comes before every stop rule; the list has ended, nothing stops.
@@ -537,6 +558,8 @@ async function fetchSpec(d: Daemon, b: FetchBrowser, a: Args, session: string, c
       result: data,
     });
   } finally {
+    // 1.3-D: refused or failed before the helper ran, nothing was sent: the reserved hit goes back.
+    if (reserved !== null && !maybeSent) dropFetchReservation(d, reserved);
     releaseOverride?.();
     releaseEnds?.();
     slot.release();

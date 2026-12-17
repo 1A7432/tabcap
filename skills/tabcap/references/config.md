@@ -2,7 +2,7 @@
 
 # config.json keys
 
-`config.json` is in tabcap's config directory (`~/.config/tabcap/` on macOS, `$XDG_CONFIG_HOME/tabcap/` or `~/.config/tabcap/` on Linux, `%LOCALAPPDATA%\tabcap\config\` on Windows; `tabcap setup` answers its path as `config`). Every key is optional; `<site>` stands for a store site name (`tabcap site list`). A file that is not valid JSON, or not a JSON object, is a `bad-input` error naming the line and column for every command that reads it (`tabcap status` instead keeps its answer and reports that error in `config.error`), and `tabcap setup` does not rewrite it. A key this table does not list at its level is not an error: `browser start` / `browser status` (`warnings`), `tabcap status` (`config.warnings`) and `tabcap setup` (`warnings`) name it, e.g. `config.json: unknown key fetch.minIntervalMS (did you mean minIntervalMs?)`. `replay` and `sites.<site>.replay` hold replay key rules, which refuse unknown keys. The last column is the section of docs/04 (the evidence bundle spec in the tabcap repository) that specifies the key.
+`config.json` is in tabcap's config directory (`~/.config/tabcap/` on macOS, `$XDG_CONFIG_HOME/tabcap/` or `~/.config/tabcap/` on Linux, `%LOCALAPPDATA%\tabcap\config\` on Windows; `tabcap setup` answers its path as `config`). Every key is optional; `<site>` stands for a store site name (`tabcap site list`). A file that is not valid JSON, or not a JSON object, is a `bad-input` error naming the line and column for every command that reads it (`tabcap status` instead keeps its answer and reports that error in `config.error`), and `tabcap setup` does not rewrite it. A key this table does not list at its level is not an error: `browser start` / `browser status` (`warnings`), `tabcap status` (`config.warnings`) and `tabcap setup` (`warnings`) name it, e.g. `config.json: unknown key fetch.minIntervalMS (did you mean minIntervalMs?)`. `replay` and `sites.<site>.replay` hold replay key rules, which refuse unknown keys. Each entry of `budgets` (`budgets[]`, host request budgets) refuses a key it does not have, and a used-up budget refuses `tabcap fetch` to it, navigations to it and page commands on its host until its window frees a request (the agent waits, or asks the human; it does not edit this file). The last column is the section of docs/04 (the evidence bundle spec in the tabcap repository) that specifies the key.
 
 One UTF-8 byte order mark at the very start of the file is skipped (Windows editors save one); line and column numbers count from the character after it, and `tabcap setup` writes the file back without it.
 
@@ -22,6 +22,14 @@ One UTF-8 byte order mark at the very start of the file is skipped (Windows edit
 | `protection` | `object` | — | the live protection-family probe | §41.3 |
 | `actions` | `object` | — | defaults of the action commands (click, fill, type, press, select, navigate) | §53.7 |
 | `replay` | `object ({rules: [...]})` | — | replay key rules for every bundle, after the site's own | §31 |
+| `budgets` | `budget[] ({name, host, limit, ...})` | `[]` | request budgets per host / path / method over a sliding window, for every session and account; a used-up budget refuses `tabcap fetch`, navigations to it and page commands on its host | §61 |
+| `budgets[].name` | `string ([a-z0-9-], 1–40)` | — | required; the budget's name in answers, `status` and `guard` events; unique | §61 |
+| `budgets[].host` | `string ("bank.example" \| "*.example.com")` | — | required; the host name, or `*.` for its subdomains (not the bare domain); any port | §61 |
+| `budgets[].path` | `string (glob)` | — | absent: every path; a URL path glob, case ignored: `*` inside one segment, `**` across `/` (a trailing `/**` also covers the path itself); the query is not looked at | §61 |
+| `budgets[].method` | `string` | — | absent: every method; else only requests of this HTTP method count | §61 |
+| `budgets[].limit` | `integer (1–1000000)` | — | required; requests allowed inside the window | §61 |
+| `budgets[].windowS` | `integer (s, 60–86400)` | `3600` | length of the sliding window | §61 |
+| `budgets[].minIntervalMs` | `integer (ms, 0–3600000)` | — | raises the pacing floor of `tabcap fetch` (and `replay check --live`) to this URL; requests still wait, they are not refused | §61 |
 | `chrome.executablePath` | `string` | — | the Chrome for Testing binary, written by `tabcap setup`; `--executable-path` and `$TABCAP_CHROME` come first | — |
 | `chrome.version` | `string` | — | its version, written by `tabcap setup` | — |
 | `chrome.platform` | `string \| null` | — | the build `tabcap setup` downloaded (mac-arm64, mac-x64, linux64, win64); null for `--executable-path` | — |

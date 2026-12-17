@@ -43,7 +43,8 @@ import type { RequestEvent } from "../bundle/types.ts";
 import { TabcapError } from "../shared/envelope.ts";
 import { sha256Hex } from "../shared/ids.ts";
 import { hostInSite, siteHosts } from "../shared/sites.ts";
-import { readFetchConfig } from "../shared/config.ts";
+import { readBudgets, readFetchConfig, type HostBudget } from "../shared/config.ts";
+import { admitHit, budgetPace, budgetRefusal, budgetReq, statesFor, type BudgetState } from "../daemon/budgets.ts";
 import { Store } from "../daemon/store/db.ts";
 import { accountProxy, type AccountProxy } from "./proxyenv.ts";
 import type { HttpClient } from "../daemon/pool/proxy.ts";
@@ -258,6 +259,8 @@ type LiveGuard = {
   store: Store;
   /** When the previous request of this run ended (its answer read or failed), else null. */
   lastEndAt: number | null;
+  /** 1.3-D (docs/04 §61.4): config.json `budgets`; a live request is counted against them and refused when one is used up. */
+  budgets: HostBudget[];
 };
 
 function openLiveGuard(opts: CheckOptions, base: URL, manifestSite: string | null): LiveGuard {
@@ -278,14 +281,16 @@ function openLiveGuard(opts: CheckOptions, base: URL, manifestSite: string | nul
   }
   // docs/04 §26: the command line cannot get around the fetch pacing (owner's red line).
   let minIntervalMs: number;
+  let budgets: HostBudget[];
   try {
     minIntervalMs = readFetchConfig(join(opts.configDir, "config.json"), site).minIntervalMs;
+    budgets = readBudgets(join(opts.configDir, "config.json"));
   } catch (e) {
     store.close();
     throw e;
   }
   const asked = opts.rate === undefined ? LIVE_INTERVAL_MS : Math.ceil(1000 / opts.rate);
-  return { site, intervalMs: Math.max(asked, minIntervalMs), minIntervalMs, capped: opts.rate !== undefined && asked < minIntervalMs, store, lastEndAt: null };
+  return { site, intervalMs: Math.max(asked, minIntervalMs), minIntervalMs, capped: opts.rate !== undefined && asked < minIntervalMs, store, lastEndAt: null, budgets };
 }
 
 /** The daemon's fetch stop that covers this live check (the site, or the target's host:port as a stop key), else null. */
@@ -420,6 +425,15 @@ function notPreferredOf(requests: readonly RequestEvent[], reader: BundleReader,
   return out;
 }
 
+/** The `session_name` of a budget hit `replay check --live` counted. */
+const LIVE_BUDGET_SESSION = "replay-check";
+
+/** A row a used-up host budget refused: not sent, an error that says so (docs/04 §61.4). */
+function budgetRow(row: CheckRow, st: BudgetState): CheckRow {
+  const e = budgetRefusal(st, "this request was not sent");
+  return { ...row, result: "error", error: `${e.code}: ${e.message}`, notes: [...row.notes, e.next] };
+}
+
 async function checkOne(
   r: RequestEvent,
   reader: BundleReader,
@@ -440,11 +454,22 @@ async function checkOne(
   const bytes = "bytes" in body ? body.bytes : new Uint8Array(0);
   const method = r.method.toUpperCase();
   if (guard !== null) {
+    // 1.3-D (docs/04 §61.4): the host budgets the daemon keeps, in the same store. A used-up one refuses the
+    // row before the wait; the check and the hit are one transaction once its turn comes (another process may count too).
+    const breq = budgetReq(target, method);
+    const full = breq === null ? undefined : statesFor(guard.store, guard.budgets, breq, now()).find((x) => x.used >= x.limit);
+    if (full !== undefined) return budgetRow(row, full);
     // Like tabcap fetch's limiter: the interval runs from the later of the previous start (this or another run) and end.
+    // A budget's minIntervalMs raises the floor for its requests.
+    const interval = Math.max(guard.intervalMs, breq === null ? 0 : (budgetPace(guard.budgets, breq) ?? 0));
     const lastStart = guard.store.requestCounter(guard.site, LIVE_SCOPE).lastRequestAt;
     const last = Math.max(lastStart ?? -Infinity, guard.lastEndAt ?? -Infinity);
-    const wait = Number.isFinite(last) ? last + guard.intervalMs - now() : 0;
+    const wait = Number.isFinite(last) ? last + interval - now() : 0;
     if (wait > 0) await sleep(wait);
+    if (breq !== null) {
+      const a = admitHit(guard.store, guard.budgets, breq, now(), { session: LIVE_BUDGET_SESSION, reservation: null });
+      if (a.refused !== null) return budgetRow(row, a.refused);
+    }
     guard.store.noteRequest(guard.site, LIVE_SCOPE, now());
   }
   let res: Response;

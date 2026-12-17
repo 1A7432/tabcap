@@ -20,6 +20,7 @@ import { confirmState, startReadyWait, type PageState } from "../transport/direc
 import type { Transport } from "../transport/types.ts";
 import { checkSessionName, optBool, optNum, optStr, reqStr, type Args } from "./args.ts";
 import { withPostWait } from "./settle.ts";
+import { refuseBudgetNavigation } from "../budgets.ts";
 import { requestWaitOf, type RequestWait } from "./reqwait.ts";
 import { NAV_DOWNLOAD_MS, NOT_RECORDING_NEXT, type NavDownload } from "../capture/downloads.ts";
 
@@ -220,6 +221,8 @@ export async function go(d: Daemon, a: Args, session: string): Promise<unknown> 
       const entryId = target === undefined ? null : num(target, "id");
       if (target === undefined || entryId === null) throw new TabcapError("page", `no history entry to go ${dir} to`, "Use `tabcap navigate <url>` instead.");
       const url = str(target, "url") ?? "";
+      // 1.3-D (docs/04 §61): a used-up host budget refuses going to a URL it limits, like navigate.
+      refuseBudgetNavigation(d, session, url, "go");
       const sameDoc = current !== undefined && stripHash(str(current, "url") ?? "") === stripHash(url);
       return settled(d, t, tab, a, () => waitNavigation(t, tab, url, budget, async () => {
         tab.pendingNavType = "back_forward" satisfies NavType;
