@@ -1883,6 +1883,7 @@ suspect 与窗口（D3）：finished 响应、无 `decoded` 视图、body 过 `f
   - 收尾请求（`meta.json` 的 `after`）是这一轮各个 `firstSentBy` 里最晚的一个；`cookies.json` 的 `sentNames` 是它带出去的全部 cookie 名字。
   - 主文档的判定：`document` 类型且 `cdp.loaderId` 属于某条 root `nav`；整个包都没有这样的文档时，所有 `document` 请求都算。
   - `meta.json` 的 schema 是 `tabcap-sample/0`，`index.json` 是 `tabcap-samples/0`；文件 0600、目录 0700。被秘密值替换改过的文本文件在 `meta.json` 里带 `scrubbed: true`，其 `sha256` 是写出文件的。
+  - **脚本响应没有正文时回退到 `script` 事件**。页面脚本一执行完就 `location.reload()` 时，录制里那个脚本请求有时没有正文（`bodyMissing: "navigated"`，CDP 回 `No resource with given identifier found`）【实测：s88 连录 8 轮有 1 轮】——这正是这类挑战页的典型行为，也是录制器原有的局限（它只抢救被导航截断的**文档**正文）。同一纪元里有同 URL 的非动态 `script` 事件时，导出用它的源码，`meta.json` 里那一行带 `from: "script-event"` 与原来的 `bodyMissing`；没有 `scripts start` 时没有别的副本，那一行 `file: null`。所以要稳定拿到外层脚本，`scripts start` 不是可选项（guide 里已是固定步骤）。录制器是否也抢救脚本正文，留待作者定。
   - 没有任何一轮时仍写 `index.json`（`rounds: []`）；同一个包列两次是 `usage`；`--cookie` 可重复、可逗号分隔，名字不合法是 `usage`。
 
 ### 62.2 guide

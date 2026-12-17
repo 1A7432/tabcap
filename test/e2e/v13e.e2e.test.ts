@@ -97,8 +97,13 @@ describe.skipIf(!enabled)("docs/04 §62 paired samples L2 (s88)", () => {
     expect(a["rounds"]).toBe(1);
     expect(readJson(out, "1", "meta.json")["dynamicScripts"]).toBe("not-recorded");
     expect(read(out, "1", "challenge.html")).toBe(want.page);
-    const scripts = readdirSync(join(out, "1", "scripts")).map((f) => read(out, "1", "scripts", f));
-    expect(scripts).toEqual([want.outer]);
+    // The page reloads as soon as its script ran, and the recording sometimes has that script's response without
+    // a body (bodyMissing "navigated", measured about one round in eight); without `scripts start` there is then
+    // no other copy. Either the outer script is there byte for byte, or the row says why it is not.
+    const listed = recs(readJson(out, "1", "meta.json")["scripts"]);
+    expect(listed.length).toBe(1);
+    if (listed[0]?.["file"] === null) expect(listed[0]?.["bodyMissing"]).toBe("navigated");
+    else expect(readdirSync(join(out, "1", "scripts")).map((f) => read(out, "1", "scripts", f))).toEqual([want.outer]);
     expect(rec(rec(readJson(out, "1", "cookies.json")["cookies"])["s88t"])["value"]).toBe(want.expectedT);
   });
 

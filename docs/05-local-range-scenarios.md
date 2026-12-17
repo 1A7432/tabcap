@@ -623,7 +623,7 @@
 - 走法与 expected（`test/e2e/v13e.e2e.test.ts`）：
   1. 录三轮（三个会话各一次录制，`scripts start` 在 `navigate` 之前）。`bundle export samples <三个包> --cookie s88t,s88s --out <目录>`：`rounds: 3`；每轮的 `challenge.html` 与靶场发出的 412 页逐字节相同，`scripts/` 里有当轮的 `outer.js` 与内层代码，`cookies.json` 的 `s88t.value` 等于靶场的 `expectedT`、`source.kind` 是 `script`，`s88s` 的 `source.kind` 是 `set-cookie`；`meta.json` 里挑战后的状态码是 200。
   2. 命令的回答里没有任何 cookie 值（只有名字、长度、sha256）。
-  3. 不开 `scripts start` 录一轮：`dynamicScripts: "not-recorded"`，其余都在。
+  3. 不开 `scripts start` 录一轮：`dynamicScripts: "not-recorded"`，挑战页与 cookie 都在；外层脚本要么逐字节相同，要么那一行 `file: null`、`bodyMissing: "navigated"`（页面立刻重载时录制偶尔拿不到它的正文【实测：约 8 轮 1 次】，见 `04` §62.1）。第 1 步开着 `scripts start`，外层脚本每轮都在（正文缺失时取自 `script` 事件）。
   4. `--cookie nosuch` → `rounds: 0` 与 `note`；`--out` 指向非空目录 → `conflict`。
   5. `tabcap guide paired-samples` 列出的命令都能被命令表解析（`guides` 单测已有的检查）。
 

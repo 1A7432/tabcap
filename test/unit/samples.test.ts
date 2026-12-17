@@ -245,6 +245,45 @@ describe("bundle export samples: scripts by navigation epoch", () => {
   });
 });
 
+describe("bundle export samples: a script response without its body", () => {
+  // Measured on s88: a page that reloads as soon as its script ran can leave that script's response
+  // without a body (bodyMissing "navigated"). With `scripts start` on, the `script` event has the source.
+  const OUTER = "/* the outer script, as the debugger read it */";
+  const build = (name: string, seed: number, withEvent: boolean): Promise<string> =>
+    buildBundle(join(root, name), { name, created: C + 400_000 + seed, seed }, async (b) => {
+      const at = C + 401_000;
+      await b.request({ url: `${O}/s88/`, type: "document", status: 412, mime: "text/html", body: CH1, ts: at });
+      await b.request({ url: `${O}/s88/outer.js`, type: "script", mime: "text/javascript", bodyMissing: "navigated", ts: at + 5 });
+      if (withEvent) await script(b, at + 6, OUTER, false, `${O}/s88/outer.js`);
+      await b.request({ url: `${O}/s88/`, type: "document", status: 200, mime: "text/html", body: "<html>ok</html>", reqHeaders: { cookie: `s88t=${T1}` }, ts: at + 20 });
+    });
+
+  test("the script event's source stands in, and meta.json says so", async () => {
+    const o = outDir("out-missing-a");
+    const r = exportSamples(open(await build("b-missing-a", 5, true)), { out: o, cookies: ["s88t"] });
+    expect(r.list[0]?.scripts).toBe(1);
+    const files = readdirSync(join(o, "1", "scripts"));
+    expect(files).toEqual([scriptFileName(1, `${O}/s88/outer.js`, sha256Hex(OUTER))]);
+    expect(read(o, "1", "scripts", files[0] ?? "")).toBe(OUTER);
+    const listed = readJson(o, "1", "meta.json")["scripts"];
+    const first = Array.isArray(listed) && isRecord(listed[0]) ? listed[0] : {};
+    expect(first["from"]).toBe("script-event");
+    expect(first["bodyMissing"]).toBe("navigated");
+    expect(r.list[0]?.dynamicScripts).toBe(0);
+  });
+
+  test("without a script event the row stays, with no file", async () => {
+    const o = outDir("out-missing-b");
+    const r = exportSamples(open(await build("b-missing-b", 6, false)), { out: o, cookies: ["s88t"] });
+    expect(r.list[0]?.scripts).toBe(0);
+    expect(existsSync(join(o, "1", "scripts"))).toBe(false);
+    const listed = readJson(o, "1", "meta.json")["scripts"];
+    const first = Array.isArray(listed) && isRecord(listed[0]) ? listed[0] : {};
+    expect(first["file"]).toBeNull();
+    expect(first["bodyMissing"]).toBe("navigated");
+  });
+});
+
 describe("samples helpers", () => {
   test("parseCookieNames: commas, repeats, order, refusals", () => {
     expect(parseCookieNames(["a,b", " c ", "a"])).toEqual(["a", "b", "c"]);
