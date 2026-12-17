@@ -1651,3 +1651,176 @@ suspect 与窗口（D3）：finished 响应、无 `decoded` 视图、body 过 `f
 - **并发**：整个守护进程同一时刻只执行一条 `--os` 命令，后来的排队；排队时自己的命令时限到了 → `timeout`，什么都不发。
 - 靶场 `05` s82，e2e `v12c`，单测 `osinput`。
 
+
+## 58. 1.3-A 请求对比 `analyze compare`（12-17 作者定「做」；下列设计由主循环写、未逐条审，字段与细节按实现定案）
+
+来源：12-17 一份真实使用反馈。脚本发的请求被回 403，试了几种形态才发现页面走的是另一条路径；另一处两个参数页面传空串、脚本传了 `'00'`。两类问题都是「我发的和页面发的差在哪」，现有命令不回答：`analyze diff` 给同一动作的多次录制做参数分类，`replay check` 比响应。
+
+### 58.1 命令
+
+`tabcap analyze compare <a> <b> [--a r-N] [--b r-M] [--all-headers] [--text] [--reveal]`
+
+- `<a>` 是「我的」那一侧，`<b>` 是参照（通常是浏览器的录制）。两边都是证据包目录。脚本一侧用 `tabcap record -o <包> -- <命令>`（§50）得到；HAR 片段用 `bundle import har`；一条 curl 就是 `tabcap record -o <包> -- curl …`。本命令不解析 curl 命令行、不读 HAR。
+- `--a` 省略：`<a>` 里每个 `document` / `xhr` / `fetch` 请求各比一次（外部客户端的包没有资源类型时：全部请求）。`--b` 省略：在 `<b>` 里自动找对象（§58.2）。`<a>` 与 `<b>` 可以是同一个包（此时一个请求不与自己配对）。
+- 离线、确定性、只读；不写 finding。
+
+### 58.2 配对
+
+- 候选：`<b>` 里 `document` / `xhr` / `fetch` 且有响应的请求；CORS 预检不算。
+- 分数（整数，逐项相加，回答里按项列出）：方法相同；主机相同；路径逐段相同的段数（从头、从尾各数一次，取和，不重复计同一段）；共有的查询参数名个数；共有的 body 字段名个数（JSON 叶子路径或表单字段名）。主机不同且方法不同的不进候选。
+- 取分数最高的；同分取录制里靠后的（页面最后采用的形态）。回答带 `match: {request, score, why: [...]}` 与其后至多 3 个 `candidates`。没有候选时该行 `match: null`、`differences` 为空、`note` 说明，不报错。
+- 给了 `--b` 就不打分，直接比。
+
+### 58.3 比什么
+
+每一对给 `differences: [...]`，每条 `{where, name, kind, a, b}`：
+
+| `where` | `name` | 说明 |
+|---|---|---|
+| `method` / `scheme` / `host` | — | 整体不同才有 |
+| `path` | 段序号（从 0 起） | 逐段比；段数不同时多出的段是 `only-a` / `only-b` |
+| `query` | 参数名 | URL 解码后比；重复的名字按值的列表比 |
+| `header` | 小写头名 | 默认不比只描述传输的头（`host`、`content-length`、`connection`、`accept-encoding`、`:` 开头的伪头、`cookie`）；`--all-headers` 时除 `cookie` 外全比。`user-agent`、`origin`、`referer`、`sec-*`、`x-*` 默认就比 |
+| `cookie` | cookie 名 | 按名字比；只有一侧有是 `only-a` / `only-b` |
+| `body` | JSON 路径（§43 的写法）或表单字段名 | 见下 |
+
+- `kind`：`only-a`、`only-b`、`different`、`type`（JSON 类型不同，如字符串 `"1"` 对数字 `1`；`a` / `b` 之外另给 `aType` / `bType`）。空串、`null`、缺这个字段是三种不同的值，分别如实报告。
+- body：两边都是 JSON → 按叶子路径（含空容器）；都是 `application/x-www-form-urlencoded` → 按字段；都是 multipart → 按 part 名，比文件名、content-type、文本值（文件内容只比 sha256）；一边 JSON 一边表单 → 先报一条 `where:"body", name:"(encoding)"`，再按顶层字段名比；其它 → 只比 content-type、长度、sha256。有解码插件视图（§28）的一侧用明文比，行上注明。body 超过 1 MiB 或叶子超过 1000 个：只比到上限，`truncated: true`。
+- 每一对另带 `same: {query, header, cookie, body}`（相同项的个数）与 `responses: {a: {status, mime}, b: {status, mime}}`（两边各得到了什么，不比响应体）。
+- 值的打印与 `analyze diff` 一致：敏感名字的值是 `<redacted:…>`，`--reveal` 照录制打印；打码后两边看起来一样而实际不同的，`kind` 仍是 `different`。值每个截到 64 字符。
+- 输出 schema `tabcap-compare/0`；`--text` 是每对一段的文字报告。
+
+### 58.4 不做
+
+- 不解析 curl；不自动改脚本；不比响应体（`replay check`）；不比头的顺序（CDP 给的 HTTP/2 头顺序不可靠【推断】）；不按时间戳 / 随机数做「可忽略」的猜测（要分类用 `analyze diff`）。
+- 靶场 `05` s84；e2e `v13a`；单测 `compare`。
+
+## 59. 1.3-B `deps` 的来源覆盖响应头（12-17 作者定「做」；下列设计由主循环写、未逐条审，字段与细节按实现定案）
+
+来源：同一份反馈。批量下载的关键值在上一个响应的**响应头**里，下一步轮询要带它；`analyze deps` 只在 `set-cookie` 与响应体里找来源【实测：读 `src/analyze/deps.ts`】，这种值会落到 `computed-in-page`，是错的结论。
+
+### 59.1 新的来源种类 `response-header`
+
+- `sources[]` 多一种 `{kind: "response-header", request, header}`：`header` 是小写头名。`set-cookie` 仍是自己的种类，不进这里。
+- 搜哪些头：更早响应的全部响应头，除了 `set-cookie` 与一张固定的噪声表（`date`、`content-length`、`content-type`、`content-encoding`、`transfer-encoding`、`connection`、`keep-alive`、`server`、`vary`、`cache-control`、`expires`、`age`、`last-modified`、`accept-ranges`、`access-control-*`、`strict-transport-security`、`x-content-type-options`、`x-frame-options`、`x-xss-protection`、`content-security-policy*`、`alt-svc`、`via`）。
+- 匹配规则与响应体相同：整值相等（去首尾空白）；带 `Bearer ` 等已知前缀或引号的输入值去掉后再比（0.6-E，来源带 `prefix` / `suffix`）；长度 ≥ 8 的有辨识度的值出现在更长的头值里也算（如 `location` 里的查询参数）。不做解码链（头值不过 base64 / 解密）。
+- 时间：与 `set-cookie` 一样，从响应头到达（`timing.responseStart`）起可用；回声规则不变（值在任何响应带它之前就被发出过，不算来自那个响应）。
+- 优先级：`set-cookie` > `response-header` > `response` > `action` > `request` > `constant` > `timestamp`。同一个值头里和体里都有时，`primary` 是头（不需要解码，证据最直接）；两个都在 `sources` 里。
+- 证据级别：响应头整值相等是【实测】（值可从包里原样读出），其余同现有规则。
+
+### 59.2 跟着变的
+
+- `analyze chain`：`provides[].kind` 多 `response-header`，带 `header`；文字报告写 `provides response-header <name> → …`。
+- `replay export-python`：生成的客户端里，来自响应头的值从 `resp.headers[...]` 取（现在只会从 cookie jar 与响应体取）。
+- `--write-findings`：证据的 `path` 写 `header:<name>`。
+- schema 名仍是 `tabcap-deps/0`、`tabcap-chain/0`：只多一个枚举值，没有删改字段。
+
+### 59.3 不做（留给作者定）
+
+- 任意前缀 / 后缀（输入值 = 固定前缀 + 响应里的值）：现在只认 0.6-E 的几种已知前缀与引号。放开会带来误报，需要先定最短长度与前后缀上限，本格不做。
+- 请求头里的普通头（不是 `x-*` / `authorization`）仍不当作输入。
+- 靶场 `05` s85；e2e `v13b`；单测 `deps`（新增用例）。
+
+## 60. 1.3-C 落盘页面跑过的脚本 `tabcap scripts`（12-17 作者定「做」；下列设计由主循环写、未逐条审，字段与细节按实现定案）
+
+来源：同一份反馈。某类防护的内层代码是外层脚本运行时 `eval` 出来的，录制里没有它（它不是一个网络响应）；为拿到它要自己搭假环境跑外层脚本。CDP 的 `Debugger` 域对每个解析过的脚本（含 `eval`、`new Function`、内联脚本）发 `Debugger.scriptParsed`，`Debugger.getScriptSource` 给源码；tracer 已经在用前者【实测：`src/daemon/trace/tracer.ts`】，全仓库没有调用后者【实测：grep】。
+
+与 10-20「防护只识别」的关系【人确认：12-17 作者在主循环提出这一点之后说「都做」】：本命令只把浏览器已经执行过的代码原样存下来，不分析、不求解、不改页面。
+
+### 60.1 命令
+
+- `tabcap scripts start [--session s]`：会话的每个标签（现在的与之后的；页面、跨源 iframe、worker）开 `Debugger` 域，从此每个解析的脚本记一条并立刻取源码。要全（含跑完就被回收的 `eval` 代码），在 `navigate` 之前开。需要录制（`net start`），与 trace 一样。
+- `tabcap scripts stop`：停止，关 `Debugger` 域（trace 还开着时不关，见 §60.3）。
+- `tabcap scripts list [--dynamic] [--url <子串>] [--tab t]`：录制里的脚本行：`{id, tab, frame, url, dynamic, parsedBy, length, sha256, language}`。
+- `tabcap scripts save --out <目录> [--dynamic] [--url <子串>] [--tab t]`：把源码写成文件。没有 `scripts start` 在开时是**一次性**的：临时开 `Debugger` 域，V8 会为当前还活着的脚本补发 `scriptParsed`（§33 已实测这一行为），取完源码就关；已被回收的脚本拿不到，回答里 `mode: "snapshot"` 并用一句话说明这一点。`scripts start` 开着时给的是从开始到现在记下的全部，`mode: "recorded"`。一次性模式不需要录制。
+- 输出目录：`<序号>-<名字>-<sha256 前 8 位>.js`（名字取 URL 的最后一段，没有 URL 的写 `eval`；只留 `[A-Za-z0-9._-]`，截到 60 字符）与 `index.json`（上面 `list` 的行 + `file`）。目录必须不存在或为空。内容相同的脚本只写一个文件，`index.json` 里多行指向它。
+
+### 60.2 记什么
+
+- 证据包新事件 `script`：`{tab, frame, context: "page"|"worker"|"isolated", scriptId, url, dynamic, parsedBy: {url, line, col} | null, language, length, sha256, blob, truncated}`。源码进 blob（与响应体同一套按内容寻址的存储，相同内容只存一份）。
+- `dynamic`：`scriptParsed.url` 为空，或 `hasSourceURL` 为 true（`//# sourceURL=` 起的名字不是网络地址）。`parsedBy`：`scriptParsed.stackTrace` 最上面一帧（谁调的 `eval`），没有就是 `null`。
+- 不记：tabcap 自己的脚本（隔离世界里的、`evaluate` 发的、fetch helper），按 tracer 已有的过滤；WebAssembly 只记一行（`language: "wasm"`，不取字节码）。
+- 上限：单个脚本 16 MiB（超过只存前 16 MiB，`truncated: true`）；一次录制 2000 个脚本，之后只计数，`scripts stop` / `list` 的回答报 `dropped`。
+- 页面内容是数据：脚本文本只落盘，任何输出里都不解释它。
+
+### 60.3 对页面的影响（要在输出里标明的）
+
+- `Debugger` 域开着时，页面里的 `debugger;` 语句会真的停下来（反调试循环很常见）。scripts 模式下对每个 CDP 会话发 `Debugger.setSkipAllPauses {skip: true}`，不停；trace 同时开着时由 tracer 自己处理暂停，scripts 不发这一条。即使不停，`debugger;` 的耗时也可能被页面量出来【推断，靶场量一次写进 NOTES】。
+- 默认关。`scripts start` / 一次性 `save` 的回答、`browser status` 与 `status` 都带 `instrumentation` 里的 `"debugger"`（与 trace 开着时同一个标法）。
+- 与 trace 共用 `Debugger` 域：两者可同时开，谁都不关对方的；实现上是同一处引用计数。trace 已经开着时，`scripts start` 直接用 tracer 的 `scriptParsed`，不重复开。
+- 交接（`waiting`）期间：与 trace 一样暂停，不取源码。
+
+### 60.4 契约变化与验证
+
+- 新命令组 `scripts`（诊断组，不进 MCP core、不进 SKILL.md 本体，文档进 `references/trace-and-probes.md`）；新事件种类 `script`；没有删改已有字段。HAR 导出不含 `script` 事件。`bundle redact` 对脚本 blob 做与响应体相同的已知秘密值替换。
+- 靶场 `05` s86；e2e `v13c`；单测 `scripts`。
+
+## 61. 1.3-D 按主机的请求预算 `budgets`（12-17 作者定「做」；下列设计由主循环写、未逐条审，字段与细节按实现定案）
+
+来源：同一份反馈。真实账号有限量红线，一次盲测是靠人数「取页 32/40」守住的。已有的：`fetch.minIntervalMs`（按主机的最小间隔，§26）、站点 stop 规则（§18）、`pool.budget.requestsPerHour`（按**账号**、固定整点窗口、数录到的**全部**请求含静态资源、要会话绑了账号，0.4-D）。缺的：按主机 / 路径数「这一类请求」、不依赖账号绑定、每次回答报剩余额度。
+
+### 61.1 配置
+
+`config.json` 顶层 `budgets`（数组，默认空）：
+
+```json
+{ "budgets": [ { "name": "list-pages", "host": "bank.example", "path": "/api/list/**", "method": "POST", "limit": 40, "windowS": 3600, "minIntervalMs": 5000 } ] }
+```
+
+- `name`：必填，`[a-z0-9-]{1,40}`，不重复。`host`：必填，整个主机名或 `*.example.com`（含子域，不含裸域）。`path`：可省（全部路径）；`*` 不跨 `/`，`**` 跨。`method`：可省。`limit`：正整数。`windowS`：秒，60–86400，默认 3600。`minIntervalMs`：可省。
+- 读法按 §44；写错是 `bad-input`，说哪一项。守护进程在每次判定时读（改文件不用重启）。**agent 不自己改这个文件**：超限时的 `next` 只说等到何时、或请人改。
+
+### 61.2 数什么、怎么拒
+
+- 数的是录制里匹配的请求（`document` / `xhr` / `fetch`，预检不算；页面自己发的与 `tabcap fetch` 发的都在内，后者只数一次）。recorder 是唯一的 Network 观察者，所以**没在录制的会话不计数**；此时对有预算的主机发 `tabcap fetch`（它本来就要求录制）之外，`navigate` 的回答带一句 `budgetNote`（这个主机有预算，但没在录制，没有计数）。
+- 窗口是**滑动**的：每次命中记时间戳，`used` = 最近 `windowS` 秒内的命中数。落在本地库（守护进程重启不清零）；所有会话、所有账号合计（红线在对方服务器上，不分是谁发的）。
+- 用满之后（`used >= limit`）：
+  - `tabcap fetch` 发往匹配的 URL：发之前拒绝，`guard.budget`，什么都没发；`fetch --batch` 剩下的各行同样。
+  - `navigate` / `reload` / `go` 到匹配的 URL：拒绝。
+  - 其它动页面的命令（`click`、`fill` …）当标签的主机匹配某个用满的预算时：拒绝（点一下会不会发出受限的请求，事先无从知道，宁可停）。只读命令照常。
+  - `error` 带 `{budget, limit, used, windowS, until}`，`until` 是最早一条命中滑出窗口的时刻。
+- 页面自己把预算冲过头（已经在路上的请求拦不住）：照数，写 `guard` 事件 `decision: "over"`。
+- `minIntervalMs`：只作用于 `tabcap fetch`，与 `fetch.minIntervalMs` 取较大的一个，仍然是排队等（§26 的语义），不是拒绝。页面自己的请求不被限速。
+- 证据包：`guard` 事件 `{event: "budget", detail: {rule: "host-budget", budget, used, limit, windowS, decision: "limit-reached" | "refused" | "over", action?}}`。
+
+### 61.3 报剩余额度
+
+- `tabcap fetch` 的回答（成功与被拒都有）：`budget: {name, limit, used, remaining, windowS, until}`；一个请求匹配多个预算时是数组里各一项、字段名 `budgets`。
+- `navigate` / `reload` 的回答：目标 URL 匹配时同上。
+- `tabcap status`：`budgets` 一节，每个预算一行（没配置时没有这一节）。
+- 与 `pool.budget`（按账号）并存、互不影响；两者都拒时先报按主机的。
+
+### 61.4 不做
+
+- 不用 `Fetch` 拦截去挡页面自己的请求（会改页面行为）。`replay check --live` 是守护进程之外的通道：它读同一个库、匹配的请求同样计数与受限【待验：实现时确认它已有的库访问能做到；做不到就在文档里写明不计】。
+- 靶场 `05` s87；e2e `v13d`；单测 `budgets`。
+
+## 62. 1.3-E 成对样本 `bundle export samples`（12-17 作者定「做」；下列设计由主循环写、未逐条审，字段与细节按实现定案）
+
+来源：同一份反馈。某类防护每次改版，最有效的办法是拿真实浏览器算出的 cookie 对照自己算的；需要「这一次挑战页的原文、当次外层脚本、浏览器最终带出去的 cookie」绑成一组，连采多组、跨时间窗（一个每 15 小时轮换的基数就是这样看出来的）。
+
+采集本身不需要新命令：一轮 = 一次录制（`session start` → `net start` → `scripts start`（§60）→ `navigate` → `net stop`），多轮与跨时间窗由调用者循环或定时。缺的是把一组东西从包里**认出来并绑在一起**。本格做离线导出与一份 guide，不做求解、不带任何防护家族的算法。
+
+### 62.1 命令
+
+`tabcap bundle export samples <包>… --cookie <名字>[,<名字>…] --out <目录> [--document <URL 子串>]`
+
+- 一轮（round）的定义：`--cookie` 里任一名字的一个**新值**第一次出现在某个请求的 `cookie` 头里。它对应的挑战页是同一标签上、该请求之前最近的一个主文档响应（给了 `--document` 时还要 URL 含该子串）。
+- 每轮写一个目录 `<目录>/<n>/`：
+  - `challenge.html`（或按 mime 的扩展名）：那个主文档响应体的原始字节；
+  - `scripts/`：那个文档发起的脚本请求的响应体（文件名同 §60.1 的规则），以及该导航里的动态脚本（包里有 `script` 事件时；没有就没有，`meta.json` 里 `dynamicScripts: "not-recorded"`）；
+  - `cookies.json`：`--cookie` 的每个名字 → `{value, firstSentBy: r-N, source}`，`source` 是 `{kind: "set-cookie", request}`（服务器给的）或 `{kind: "script"}`（没有任何更早的 `set-cookie` 给过这个值：页面脚本算的）；另带那个请求发出时的全部 cookie 名字（只有名字）；
+  - `meta.json`：包路径、标签、文档请求 `r-N`、状态码、文档时间（ISO，UTC）、`userAgent`、各文件的 sha256、之后第一个带新 cookie 的请求的状态码（挑战过没过）。
+- `<目录>/index.json`：各轮一行。目录必须不存在或为空。多个包按包的录制开始时间排序，轮号连续。
+- 值：cookie 值就是样本本身，文件里是原值（与 `net body --out` 一样是调用者指定的本地目录）；命令的回答（信封）里只有名字、长度与 sha256。库里已知的秘密值照 §8.1 替换。
+- 找不到任何一轮：`ok: true`、`rounds: 0`，`note` 说明哪一步没对上（没有请求带过这些名字 / 带了但找不到更早的主文档）。
+
+### 62.2 guide
+
+`tabcap guide paired-samples`：按顺序的命令（上面那一轮）、要在 `navigate` 之前 `scripts start`、每轮之间怎么让挑战重新出现（新会话 / 等 cookie 过期；清 cookie 由调用者决定）、配了 §61 预算时会被它拦、之后用 `bundle export samples` 汇总。
+
+### 62.3 不做
+
+- 不做循环采集命令（定时与次数在调用者手里，受 §61 的预算约束）；不解析、不执行、不比较脚本；不带任何求解代码。
+- 依赖 §60（动态脚本）；没有它时其余部分照常工作。
+- 靶场 `05` s88；e2e `v13e`；单测 `samples`。
