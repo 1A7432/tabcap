@@ -3307,3 +3307,63 @@ fetch("/s85/use", { method: "POST", headers: { "content-type": "application/json
   });
   return { origin: `http://127.0.0.1:${server.port}`, issued, tickets, polls, uses, stop: () => server.stop(true) };
 }
+
+// s88 (docs/05, docs/04 §62): a challenge a page script answers with a cookie. The first visit (no valid
+// `s88t`) gets a 412 page with `set-cookie: s88s`, a per-round <meta> and /s88/outer.js; the outer script
+// evals an inner one, which computes `s88t` from the meta and `s88s` with a toy function the site also
+// computes, sets the cookie and reloads; the right `s88t` gets a 200. `expire()` makes the next visit a new
+// round. The function is test-only and corresponds to no real protection. Oracle: `rounds` (what the site
+// issued and what it expects back).
+export type SamplesRound = { meta: string; page: string; outer: string; inner: string; s88s: string; expectedT: string };
+export type SamplesSite = { origin: string; rounds: SamplesRound[]; expire: () => void; stop: () => void };
+
+export const S88_OK = "S88_PASSED";
+/** The toy answer: the meta reversed, a dash, the first 8 characters of the server cookie. */
+export const s88Answer = (meta: string, s88s: string): string => `${[...meta].reverse().join("")}-${s88s.slice(0, 8)}`;
+
+export function startSamplesSite(): SamplesSite {
+  const rounds: SamplesRound[] = [];
+  let valid: string | null = null;
+  const hex = (n: number): string => Buffer.from(crypto.getRandomValues(new Uint8Array(n))).toString("hex");
+  const cookieOf = (req: Request, name: string): string | null => {
+    for (const part of (req.headers.get("cookie") ?? "").split(";")) {
+      const [k, ...v] = part.trim().split("=");
+      if (k === name) return v.join("=");
+    }
+    return null;
+  };
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req) => {
+      const p = new URL(req.url).pathname;
+      const noStore = { "cache-control": "no-store" };
+      if (p === "/s88/outer.js") {
+        const cur = rounds[rounds.length - 1];
+        return cur === undefined ? new Response("nf", { status: 404 }) : new Response(cur.outer, { headers: { ...noStore, "content-type": "text/javascript; charset=utf-8" } });
+      }
+      if (p === "/s88/api") return Response.json({ ok: true }, { headers: noStore });
+      if (p !== "/s88/") return new Response("nf", { status: p === "/favicon.ico" ? 204 : 404 });
+      if (valid !== null && cookieOf(req, "s88t") === valid) {
+        return new Response(`<!doctype html><meta charset=utf-8><title>s88</title><h1>${S88_OK}</h1><script>fetch('/s88/api')</script>`, { headers: { ...noStore, "content-type": "text/html; charset=utf-8" } });
+      }
+      const n = rounds.length + 1;
+      const meta = hex(12);
+      const s88s = hex(16);
+      const inner = `/* S88_INNER_${n}_${hex(4)} */ (function(){ var m = document.querySelector('meta[name=s88]').content; var s = (document.cookie.match(/(?:^|; )s88s=([^;]+)/) || [])[1]; document.cookie = 's88t=' + m.split('').reverse().join('') + '-' + s.slice(0, 8) + '; path=/s88'; location.reload(); })();`;
+      const outer = `/* S88_OUTER_${n}_${hex(4)} */ (function(){ var src = ${JSON.stringify(inner)}; (0, eval)(src); })();`;
+      const page = `<!doctype html><meta charset=utf-8><meta name=s88 content="${meta}"><title>s88 challenge ${n}</title><p>checking…</p><script src="/s88/outer.js"></script>`;
+      valid = s88Answer(meta, s88s);
+      rounds.push({ meta, page, outer, inner, s88s, expectedT: valid });
+      return new Response(page, { status: 412, headers: { ...noStore, "content-type": "text/html; charset=utf-8", "set-cookie": `s88s=${s88s}; Path=/s88` } });
+    },
+  });
+  return {
+    origin: `http://127.0.0.1:${server.port}`,
+    rounds,
+    expire: () => {
+      valid = null;
+    },
+    stop: () => server.stop(true),
+  };
+}

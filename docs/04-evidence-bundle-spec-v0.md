@@ -1822,7 +1822,7 @@ suspect 与窗口（D3）：finished 响应、无 `decoded` 视图、body 过 `f
 - 不用 `Fetch` 拦截去挡页面自己的请求（会改页面行为）。`replay check --live` 是守护进程之外的通道：它读同一个库、匹配的请求同样计数与受限【待验：实现时确认它已有的库访问能做到；做不到就在文档里写明不计】。
 - 靶场 `05` s87；e2e `v13d`；单测 `budgets`。
 
-## 62. 1.3-E 成对样本 `bundle export samples`（12-17 作者定「做」；下列设计由主循环写、未逐条审，字段与细节按实现定案）
+## 62. 1.3-E 成对样本 `bundle export samples`（12-17 作者定「做」；导出已实现，分支 `1.3-e-samples`，下文按实现修订，待作者审）
 
 来源：同一份反馈。某类防护每次改版，最有效的办法是拿真实浏览器算出的 cookie 对照自己算的；需要「这一次挑战页的原文、当次外层脚本、浏览器最终带出去的 cookie」绑成一组，连采多组、跨时间窗（一个每 15 小时轮换的基数就是这样看出来的）。
 
@@ -1841,6 +1841,13 @@ suspect 与窗口（D3）：finished 响应、无 `decoded` 视图、body 过 `f
 - `<目录>/index.json`：各轮一行。目录必须不存在或为空。多个包按包的录制开始时间排序，轮号连续。
 - 值：cookie 值就是样本本身，文件里是原值（与 `net body --out` 一样是调用者指定的本地目录）；命令的回答（信封）里只有名字、长度与 sha256。库里已知的秘密值照 §8.1 替换。
 - 找不到任何一轮：`ok: true`、`rounds: 0`，`note` 说明哪一步没对上（没有请求带过这些名字 / 带了但找不到更早的主文档）。
+- 按实现定的几处（原提案没写或写得不够）：
+  - **同一张挑战页算一轮**。服务器在挑战页上 `set-cookie` 的值与脚本随后算出的值，第一次带出去的请求不是同一个（前者是外层脚本的请求，后者是重载后的文档）；按「新值」各算一轮会把一次挑战拆成两轮。实现按挑战页归组：指向同一个主文档的新值是同一轮，`cookies.json` 里各自写 `firstSentBy`。
+  - **脚本按导航纪元归属，不比时钟**。挑战页的纪元是同标签、`frame:"root"`、`loaderId` 等于该文档请求 `cdp.loaderId` 的那条 `nav` 事件；`scripts/` 收的是带这个 `nav` 的脚本请求与 `script` 事件（§60 的事件为此带 `nav`）。包里没有这些 id 时（导入的 HAR、`record` 的包）退回「挑战页请求之后、收尾请求之前、同一标签」的时间窗。
+  - 收尾请求（`meta.json` 的 `after`）是这一轮各个 `firstSentBy` 里最晚的一个；`cookies.json` 的 `sentNames` 是它带出去的全部 cookie 名字。
+  - 主文档的判定：`document` 类型且 `cdp.loaderId` 属于某条 root `nav`；整个包都没有这样的文档时，所有 `document` 请求都算。
+  - `meta.json` 的 schema 是 `tabcap-sample/0`，`index.json` 是 `tabcap-samples/0`；文件 0600、目录 0700。被秘密值替换改过的文本文件在 `meta.json` 里带 `scrubbed: true`，其 `sha256` 是写出文件的。
+  - 没有任何一轮时仍写 `index.json`（`rounds: []`）；同一个包列两次是 `usage`；`--cookie` 可重复、可逗号分隔，名字不合法是 `usage`。
 
 ### 62.2 guide
 

@@ -1165,6 +1165,22 @@ Example: `tabcap bundle export fixtures ./b --rules replay-rules.json --out ./fi
 | `--no-redact` |  | skip redaction (default: redacted like HAR export, with a per-export salt) |
 | `--include-preflight` |  | also export CORS preflights (OPTIONS); default: skipped with reason preflight |
 
+### `tabcap bundle export samples`
+
+paired samples of a challenge a page script answers with a cookie, one directory per round: the challenge document as served, the scripts it ran (recorded script responses, plus the dynamic ones when `scripts start` was on), cookies.json (the named cookies' values, the request that first sent each, set by the server or by a script) and meta.json; the answer has names, lengths and sha256 only, the files the recorded values; nothing is parsed, run or compared
+
+```
+tabcap bundle export samples <bundle> [<bundles>...] --cookie <name[,name]> --out <dir> [--document substr]
+```
+
+Example: `tabcap bundle export samples ./b1 ./b2 --cookie token --out ./samples`
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--cookie <name[,name]>` |  | cookie name(s), comma-separated or repeated: a new value of one of them in a request's cookie header starts a round (required; repeatable) |
+| `--out <dir>` |  | output directory (must be missing or empty) (required) |
+| `--document <substr>` |  | only challenge pages whose URL contains this |
+
 ### `tabcap analyze find`
 
 which request / WebSocket frame / console line carries this text, through a bounded decode chain (base64, gzip / br, urldecode, JSON, html entities …); 0 hits come with hints
