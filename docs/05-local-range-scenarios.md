@@ -571,6 +571,60 @@
 - 测试自己做的一件事：在 Windows 上开头记下真实鼠标指针的位置，结尾放回去（同一台 runner 上后面的文件不能发现指针停在页面上）。
 - 不在靶场里的【待验】：真实安全控件认不认 `--os`、要多大的键间隔（只能在作者那台 Windows 上）；命令中途把前台切走（端到端造不出来，只有单测 `osinput`）；输入法开着时的行为；页面缩放不是 100 % 时 `click --os` 的第一估计。
 
+## 20.5 12-17 使用反馈的五项（12-17，P1）
+
+### s84 request-compare（P1；`04` §58；提案，未落地）
+- 靶场（`test/e2e/site.ts` 的 `startCompareSite`）：`/s84` 一页，按钮「查询」发 `POST /s84/f/list`，JSON 体 `{"acct":"6001","from":"","to":"","page":1}`，头 `x-flow: page`，带 cookie `sid`（进页时 `set-cookie`）。服务器：`/s84/f/list` 回 200 JSON；`/s84/b/list` 一律回 403（HTML）；`/s84/f/list` 的 `from` / `to` 不是空串时回 200 但 `rows: []`。靶场记下收到的每个请求（`seen`）。oracle：靶场的 `seen` 与它的两条规则。
+- 走法与 expected（`test/e2e/v13a.e2e.test.ts`）：
+  1. 浏览器录一次点击，得到包 B。用 `tabcap record -o <A1> -- curl …` 发「错路径」的请求（`POST /s84/b/list`，体相同，不带 `x-flow`、不带 cookie），得到 403。
+  2. `analyze compare A1 B`：自动配到 B 里的 `/s84/f/list`（`match.request` 是它，`why` 含方法与主机）；`differences` 恰好含 `path` 段 1（`b` 对 `f`）、`header` `x-flow`（`only-b`）、`cookie` `sid`（`only-b`）；`body` 没有差异，`same.body` 是 4；`responses.a.status` 403、`responses.b.status` 200。
+  3. 再录 A2：路径对了，体里 `"from":"00","to":"00"`、`"page":"1"`（字符串）。`analyze compare A2 B --b <r>`：`body` 的 `$.from`、`$.to` 是 `different`（`a` 为 `00`、`b` 为空串），`$.page` 是 `type`（`string` 对 `number`），没有 `path` 差异。
+  4. `--text` 的报告里有同样的三行；`sid` 的值不出现（`<redacted:…>`），`--reveal` 时出现。
+  5. `analyze compare B B`：每个请求不与自己配对；没有候选的请求 `match: null`。
+- 单测 `compare`：表单 / multipart / 一边 JSON 一边表单、重复查询参数、空串 / `null` / 缺失三分、`--all-headers`、打分的同分规则、上限 `truncated`。
+
+### s85 header-source（P1；`04` §59；提案，未落地）
+- 靶场（`startHeaderSourceSite`）：`/s85` 一页，按钮「批量」先发 `POST /s85/batch`，响应体 `{"ok":true}`，响应头 `x-trace-no: <每次新生成的 24 位十六进制>`；页面读这个头，再发 `GET /s85/poll?traceNo=<值>` 与头 `x-trace: <值>`。另有 `/s85/redirect` 回 302，`location: /s85/landed?ticket=<16 位随机>`，落地页的脚本把 `ticket` 作为 JSON 体字段发到 `/s85/use`。oracle：靶场发出的头值（`issued`）。
+- 走法与 expected（`test/e2e/v13b.e2e.test.ts`）：
+  1. 录一次「批量」。`analyze deps <包> --request <poll>`：查询参数 `traceNo` 与头 `x-trace` 的 `primary` 都是 `{kind:"response-header", request:<batch>, header:"x-trace-no"}`，不是 `computed-in-page`；`--reveal` 时值等于靶场的 `issued`。
+  2. `analyze chain --request <poll>`：`batch` 那一步 `provides` 里有 `response-header x-trace-no`。
+  3. 走一次 `/s85/redirect`：`/s85/use` 的 `ticket` 的来源是 `response-header`、`header:"location"`（值出现在更长的头值里）。
+  4. `replay export-python` 生成的客户端对 `replay serve` 跑通，`poll` 带的值来自 `batch` 响应的头（回放服务器每次给的值与录制相同，所以用 `--order strict` 的报告为零差异作判据）。
+- 单测 `deps`：噪声表里的头不当来源；头与体同值时 `primary` 是头、两者都在；回声规则；`set-cookie` 仍是自己的种类。
+
+### s86 dynamic-scripts（P1；`04` §60；提案，未落地）
+- 靶场（`startScriptsSite`）：`/s86` 一页，外链脚本 `/s86/outer.js`。外层脚本把一段每次请求都不同的内层源码（含标记串 `S86_INNER_<nonce>` 与一个留在 `window` 上的函数）用 `eval` 跑一次，再用 `new Function` 跑第二段（标记 `S86_FN_<nonce>`，跑完不留引用），第三段带 `//# sourceURL=s86-named.js`。页面另有一个内联脚本、一个 worker（`/s86/worker.js`，里面也 `eval` 一段），以及按钮「反调试」：循环 200 次 `debugger;` 并把耗时写到页面上。靶场记下每次发出的三段内层源码（`inner`）。oracle：靶场的 `inner` 与各静态脚本的字节。
+- 走法与 expected（`test/e2e/v13c.e2e.test.ts`）：
+  1. `net start` → `scripts start` → `navigate /s86` → `scripts list --dynamic`：有三条页面里的动态脚本，其中一条 `url` 是 `s86-named.js`；`parsedBy.url` 指向 `/s86/outer.js`；worker 里的那段 `context` 是 `worker`。
+  2. `scripts save --out <目录>`：`mode: "recorded"`；三段动态脚本的文件内容与靶场的 `inner` 逐字节相同；`outer.js`、`worker.js`、内联脚本都在；`index.json` 的 `sha256` 与文件一致；没有 tabcap 自己的脚本（`index.json` 里没有 `context: "isolated"` 的行）。
+  3. 点「反调试」：页面写出耗时（循环跑完了，没有停住）；`evaluate` 仍然能用。
+  4. `status` 的 `instrumentation` 含 `debugger`；`scripts stop` 后不含；再点「反调试」仍然跑完。
+  5. 一次性模式：新标签进 `/s86`，不开 `scripts start`，`scripts save --out <目录2>`：`mode: "snapshot"`；留在 `window` 上的那段（`S86_INNER_`）在；`S86_FN_` 那段在不在不作断言（可能已被回收）；回答有那句说明。命令结束后 `status` 不含 `debugger`。
+  6. trace 与 scripts 同开：`trace start` → `scripts start` → `scripts stop` 后 `trace status` 仍是 `on`，signal 事件照常；反过来 `trace stop` 后 `scripts list` 仍在长。
+  7. `net stop` 后证据包里 `script` 事件的 `blob` 都读得到，`sha256` 对得上。
+- 不在靶场里的【待验】：真实站点上的体量与反调试；`debugger;` 在 `setSkipAllPauses` 下的耗时差（本场景量一次写进 NOTES，不作断言）。
+
+### s87 host-budget（P1；`04` §61；提案，未落地）
+- 靶场（`startBudgetSite`）：`/s87` 一页，按钮「取页」发 `POST /s87/api/list`，另有 `/s87/api/other`、静态图片 `/s87/a.png`，以及每 300 ms 自动发一次 `/s87/api/list` 的页面 `/s87/auto`。靶场数每条路径收到的请求数（`hits`）。测试在自己的 `TABCAP_HOME` 的 `config.json` 里写 `budgets: [{name:"s87-list", host:<靶场主机>, path:"/s87/api/list", limit:3, windowS:60, minIntervalMs:0}]`。oracle：靶场的 `hits`。
+- 走法与 expected（`test/e2e/v13d.e2e.test.ts`）：
+  1. 录制中 `fetch` 匹配的 URL 三次：回答的 `budget.remaining` 依次是 2、1、0；`fetch /s87/api/other` 的回答没有 `budget`；图片不计。
+  2. 第四次 `fetch`：`guard.budget`，`error.until` 在 60 s 之内，靶场的 `hits` 仍是 3（什么都没发）。
+  3. 此时 `click 取页`：`guard.budget`，`hits` 仍是 3；`snapshot` 照常。`navigate` 到 `/s87/api/list`：拒绝；`navigate` 到 `/s87/api/other`：标签不在受限状态之外的规则不拦它（主机匹配但路径不匹配的 `navigate` 放行）。
+  4. `status` 有 `budgets`，`s87-list` 的 `used` 是 3；重启守护进程后仍是 3。
+  5. 页面自己冲过头：把 `limit` 改成 100 清掉拒绝后再改回 3，进 `/s87/auto` 等 1.5 s：证据包里有 `decision: "over"` 的 `guard` 事件，`used` 大于 3。
+  6. 没在录制时 `navigate /s87`：回答有 `budgetNote`。
+  7. `config.json` 里 `budgets` 写错（缺 `name`、`limit: 0`）→ 相关命令 `bad-input`，说哪一项。
+- 单测 `budgets`（假时钟）：滑动窗口的 `until`、`*.host` 与 `**` 的匹配、多个预算同时匹配、`minIntervalMs` 与 `fetch.minIntervalMs` 取大、与 `pool.budget` 并存。
+
+### s88 paired-samples（P1；`04` §62；提案，未落地）
+- 靶场（`startSamplesSite`）：`/s88/` 第一次访问（没有 cookie `s88t`）回 412 的挑战页，带 `set-cookie: s88s=<服务器值>`、内联一段每次不同的 `<meta content>`，外链 `/s88/outer.js`（每次不同的内容）；外层脚本 `eval` 一段内层代码，内层代码按一个固定的、靶场也会算的函数从 `meta` 与 `s88s` 算出 `s88t` 写进 `document.cookie`，然后 `location.reload()`；带着正确 `s88t` 的请求回 200。靶场记下每轮的 `{meta, outer, inner, s88s, expectedT}`。算法是测试专用的玩具函数，不对应任何真实防护。oracle：靶场的每轮记录。
+- 走法与 expected（`test/e2e/v13e.e2e.test.ts`）：
+  1. 录三轮（三个会话各一次录制，`scripts start` 在 `navigate` 之前）。`bundle export samples <三个包> --cookie s88t,s88s --out <目录>`：`rounds: 3`；每轮的 `challenge.html` 与靶场发出的 412 页逐字节相同，`scripts/` 里有当轮的 `outer.js` 与内层代码，`cookies.json` 的 `s88t.value` 等于靶场的 `expectedT`、`source.kind` 是 `script`，`s88s` 的 `source.kind` 是 `set-cookie`；`meta.json` 里挑战后的状态码是 200。
+  2. 命令的回答里没有任何 cookie 值（只有名字、长度、sha256）。
+  3. 不开 `scripts start` 录一轮：`dynamicScripts: "not-recorded"`，其余都在。
+  4. `--cookie nosuch` → `rounds: 0` 与 `note`；`--out` 指向非空目录 → `conflict`。
+  5. `tabcap guide paired-samples` 列出的命令都能被命令表解析（`guides` 单测已有的检查）。
+
 ## 21. 场景索引
 
 10-21 建。场景编号 → 实现它的 `test/e2e/site.ts` 站点函数与主要路由 → 跑它的 e2e 文件。e2e 与单测两列是 grep 出来的：在 `test/e2e/*.e2e.test.ts`、`test/unit/*.ts` 里搜编号（前后不接字母数字，如 `s07`、`/s22/`、`S40_`），列出提到它的文件（省略目录与 `.e2e.test.ts` / `.test.ts` 后缀）；没有文件写编号的三个场景按路由搜（标「按路由」）。单测 `test/unit/scenario-index.test.ts` 读这张表：每个 `### sNN` 都要有一行，状态不是「未落地」「仅对照靶场」的，编号必须能在 `site.ts` 或某个测试文件里搜到；「未落地」的在 `site.ts` 里搜不到（落地了就要回来改表）；「仅对照靶场」的在 `docs/compare/range.ts` 里搜得到。
@@ -638,9 +692,15 @@
 | s80 | gaps-small | 已落地 | `startGapsSite`：`/s80`、`/s80/big`、`/s80/login` | v12a | gaps54 |
 | s81 | page-hung | 未落地 | —（提案，`04` §55 待作者审） | — | — |
 | s82 | os-input | 已落地 | `startOsSite`：`/s82`、`/s82/frame` | v12c | osinput |
+| s84 | request-compare | 未落地 | —（提案，`04` §58） | — | — |
+| s85 | header-source | 未落地 | —（提案，`04` §59） | — | — |
+| s86 | dynamic-scripts | 未落地 | —（提案，`04` §60） | — | — |
+| s87 | host-budget | 未落地 | —（提案，`04` §61） | — | — |
+| s88 | paired-samples | 未落地 | —（提案，`04` §62） | — | — |
 
 空号：
 - s23–s39、s43–s45：`09` §12 的规划编号，本文不用（0.6-D 起本文从 s47 编，见 §7）。其中 s24 / s36 / s45 的遮挡页在 `site.ts` 的 `startOverlaySite`（`/ov/*`，0.3-D）里，按 `09` 的编号写在注释里，不是本文的场景。
 - s57、s58：`09` §12 的规划编号（10-21 由 `09` 原来的 s41 chart-instance、s42 report-viewer 改号而来，那两个号与本文已落地的 s41、s42 撞了）。
 - s61：没有用过（docs、NOTES、代码里都搜不到）。
-- s83 起：未分配。
+- s83：留给本地分支 `1.2-b-page-busy` 上的提案（`04` §57 `tabcap query`，未推送）；`04` 的 §57 同样留空。
+- s89 起：未分配。
