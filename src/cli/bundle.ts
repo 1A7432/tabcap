@@ -12,6 +12,7 @@ import { BundleReader } from "../bundle/reader.ts";
 import { newSalt, redactBundle, writeSalt } from "../bundle/redact.ts";
 import { decodeBundle } from "../bundle/decode.ts";
 import { exportFixtures } from "../bundle/fixtures.ts";
+import { exportSamples, parseCookieNames, type SamplesResult } from "../bundle/samples.ts";
 import { parseBusinessRule, parseUsageActor, usageReport, type UsageReport } from "../bundle/usage.ts";
 import { DecodeHost, DecodeSession, type DecodePlugin } from "../daemon/hooks/decode.ts";
 import type { FixturePlugin } from "../daemon/hooks/fixture.ts";
@@ -23,6 +24,7 @@ import { TabcapError } from "../shared/envelope.ts";
 import { paths, type Paths } from "../shared/paths.ts";
 import { compactStamp, nowMs } from "../shared/time.ts";
 import { usageOf, type CommandSpec } from "./commands.ts";
+import { storeScrub } from "./analyze.ts";
 import { bundleRules } from "./replay.ts";
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
@@ -168,6 +170,19 @@ export async function bundleExportFixtures(p: Paths, args: Record<string, unknow
     complete: reader.isComplete(),
     warnings: [...(reader.isComplete() ? [] : ["bundle is not finished: recording in progress or interrupted"]), ...(reader.truncatedLastLine ? ["events.jsonl ends with a truncated line; it was skipped"] : []), ...res.warnings],
   };
+}
+
+/** `tabcap bundle export samples <bundle>… --cookie a[,b] --out <dir> [--document substr]` (1.3-E, bundle/samples.ts, docs/04 §62). */
+export function bundleExportSamples(p: Paths, args: Record<string, unknown>, spec: CommandSpec): SamplesResult {
+  const dirs = [str(args["bundle"]) ?? "", ...strs(args["bundles"])];
+  const out = str(args["out"]);
+  if (out === undefined) throw new TabcapError("usage", "missing --out <dir>", `Usage: ${usageOf(spec)}`);
+  const cookies = parseCookieNames(strs(args["cookie"]));
+  const bundles = dirs.map((dir) => ({ dir, reader: BundleReader.open(dir) }));
+  const document = str(args["document"]);
+  const res = exportSamples(bundles, { out, cookies, ...(document === undefined ? {} : { document }), scrub: storeScrub(p.config) });
+  const open = bundles.filter((b) => !b.reader.isComplete()).map((b) => b.dir);
+  return { ...res, warnings: [...open.map((d) => `bundle is not finished: recording in progress or interrupted (${d})`), ...res.warnings] };
 }
 
 /** `tabcap bundle info <bundle>`: the summary, or with --usage the account-usage report (the only one --text renders). */

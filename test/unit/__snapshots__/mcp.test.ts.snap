@@ -115,6 +115,7 @@ exports[`tools/list --all-tools: generated from the command table tool names (sn
   "tabcap_bundle_list",
   "tabcap_bundle_decode",
   "tabcap_bundle_export_fixtures",
+  "tabcap_bundle_export_samples",
   "tabcap_analyze_find",
   "tabcap_analyze_diff",
   "tabcap_analyze_compare",

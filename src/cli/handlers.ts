@@ -29,7 +29,7 @@ import { renderFingerprintText } from "../fingerprint/fields.ts";
 import { renderCheckText } from "../replay/check.ts";
 import { renderWireText, wireResultOf } from "../wire/probe.ts";
 import { analyzeChain, analyzeCompare, compareText, analyzeDeps, analyzeDiff, analyzeFind, analyzeRecon, analyzeSchemaDiff, analyzeShape, answerWithSaved, depsText, diffText, findText, reconText } from "./analyze.ts";
-import { bundleDecode, bundleExportFixtures, bundleExportHar, bundleImportHar, bundleInfo, bundleRedact } from "./bundle.ts";
+import { bundleDecode, bundleExportFixtures, bundleExportSamples, bundleExportHar, bundleImportHar, bundleInfo, bundleRedact } from "./bundle.ts";
 import { listBundles, openRecordings, pruneBundles, renderBundleListText } from "./bundles.ts";
 import { daemonStatus, startDaemon, stopDaemon } from "./client.ts";
 import { schema, usageOf, type CommandSpec } from "./commands.ts";
@@ -225,6 +225,7 @@ export function handlerTable(host: Host): Readonly<Record<string, Handler>> {
     "bundle prune": local({ run: async ({ paths, args }) => pruneBundles(paths, args, await openRecordings(paths), nowMs()) }),
     "bundle decode": local({ run: ({ paths, args }) => bundleDecode(paths, args) }),
     "bundle export fixtures": local({ run: ({ paths, args, spec }) => bundleExportFixtures(paths, args, spec) }),
+    "bundle export samples": local({ run: ({ paths, args, spec }) => bundleExportSamples(paths, args, spec) }),
     "analyze find": local({ run: ({ args }) => analyzeFind(args), data: answerWithSaved, render: findText }),
     "analyze diff": local({ run: ({ args }) => analyzeDiff(args), data: answerWithSaved, render: diffText }),
     "analyze compare": local({ run: ({ args }) => analyzeCompare(args), render: compareText }),

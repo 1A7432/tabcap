@@ -616,7 +616,7 @@
   7. `config.json` 里 `budgets` 写错（缺 `name`、`limit: 0`）→ 相关命令 `bad-input`，说哪一项。
 - 单测 `budgets`（假时钟）：滑动窗口的 `until`、`*.host` 与 `**` 的匹配、多个预算同时匹配、`minIntervalMs` 与 `fetch.minIntervalMs` 取大、与 `pool.budget` 并存。
 
-### s88 paired-samples（P1；`04` §62；提案，未落地）
+### s88 paired-samples（P1；`04` §62）
 - 靶场（`startSamplesSite`）：`/s88/` 第一次访问（没有 cookie `s88t`）回 412 的挑战页，带 `set-cookie: s88s=<服务器值>`、内联一段每次不同的 `<meta content>`，外链 `/s88/outer.js`（每次不同的内容）；外层脚本 `eval` 一段内层代码，内层代码按一个固定的、靶场也会算的函数从 `meta` 与 `s88s` 算出 `s88t` 写进 `document.cookie`，然后 `location.reload()`；带着正确 `s88t` 的请求回 200。靶场记下每轮的 `{meta, outer, inner, s88s, expectedT}`。算法是测试专用的玩具函数，不对应任何真实防护。oracle：靶场的每轮记录。
 - 走法与 expected（`test/e2e/v13e.e2e.test.ts`）：
   1. 录三轮（三个会话各一次录制，`scripts start` 在 `navigate` 之前）。`bundle export samples <三个包> --cookie s88t,s88s --out <目录>`：`rounds: 3`；每轮的 `challenge.html` 与靶场发出的 412 页逐字节相同，`scripts/` 里有当轮的 `outer.js` 与内层代码，`cookies.json` 的 `s88t.value` 等于靶场的 `expectedT`、`source.kind` 是 `script`，`s88s` 的 `source.kind` 是 `set-cookie`；`meta.json` 里挑战后的状态码是 200。
@@ -696,7 +696,7 @@
 | s85 | header-source | 已落地 | `startHeaderSourceSite`：`/s85`、`/s85/batch`、`/s85/poll`、`/s85/redirect`、`/s85/landed`、`/s85/use` | v13b | deps、replay-chain |
 | s86 | dynamic-scripts | 未落地 | —（提案，`04` §60） | — | — |
 | s87 | host-budget | 未落地 | —（提案，`04` §61） | — | — |
-| s88 | paired-samples | 未落地 | —（提案，`04` §62） | — | — |
+| s88 | paired-samples | 已落地 | `startSamplesSite`：`/s88/`、`/s88/outer.js`、`/s88/api` | v13e | samples |
 
 空号：
 - s23–s39、s43–s45：`09` §12 的规划编号，本文不用（0.6-D 起本文从 s47 编，见 §7）。其中 s24 / s36 / s45 的遮挡页在 `site.ts` 的 `startOverlaySite`（`/ov/*`，0.3-D）里，按 `09` 的编号写在注释里，不是本文的场景。

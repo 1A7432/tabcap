@@ -1146,6 +1146,22 @@ export const COMMANDS: CommandSpec[] = [
     example: "tabcap bundle export fixtures ./b --rules replay-rules.json --out ./fixtures",
   },
   {
+    path: ["bundle", "export", "samples"],
+    pos: ["bundle", "bundles..."],
+    optional: 1,
+    // A list of bundle directories, not words joined with spaces.
+    restList: true,
+    localPaths: ["out"],
+    flags: [
+      { flag: "--cookie", key: "cookie", kind: "string", repeat: true, required: true, help: "cookie name(s), comma-separated or repeated: a new value of one of them in a request's cookie header starts a round", metavar: "name[,name]" },
+      { flag: "--out", key: "out", kind: "string", help: "output directory (must be missing or empty)", required: true, metavar: "dir" },
+      { flag: "--document", key: "document", kind: "string", help: "only challenge pages whose URL contains this", metavar: "substr" },
+    ],
+    summary:
+      "paired samples of a challenge a page script answers with a cookie, one directory per round: the challenge document as served, the scripts it ran (recorded script responses, plus the dynamic ones when `scripts start` was on), cookies.json (the named cookies' values, the request that first sent each, set by the server or by a script) and meta.json; the answer has names, lengths and sha256 only, the files the recorded values; nothing is parsed, run or compared",
+    example: "tabcap bundle export samples ./b1 ./b2 --cookie token --out ./samples",
+  },
+  {
     path: ["analyze", "find"],
     pos: ["bundle", "text..."],
     flags: [

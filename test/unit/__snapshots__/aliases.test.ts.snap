@@ -5652,6 +5652,68 @@ exports[`CLI contract (schema snapshot) tabcap schema --json is unchanged 1`] = 
     },
     {
       "daemon": false,
+      "example": "tabcap bundle export samples ./b1 ./b2 --cookie token --out ./samples",
+      "flags": [
+        {
+          "alias": null,
+          "default": null,
+          "flag": "--cookie",
+          "help": "cookie name(s), comma-separated or repeated: a new value of one of them in a request's cookie header starts a round",
+          "key": "cookie",
+          "repeatable": true,
+          "required": true,
+          "type": "string",
+          "valueOptional": false,
+        },
+        {
+          "alias": null,
+          "default": null,
+          "flag": "--out",
+          "help": "output directory (must be missing or empty)",
+          "key": "out",
+          "repeatable": false,
+          "required": true,
+          "type": "string",
+          "valueOptional": false,
+        },
+        {
+          "alias": null,
+          "default": null,
+          "flag": "--document",
+          "help": "only challenge pages whose URL contains this",
+          "key": "document",
+          "repeatable": false,
+          "required": false,
+          "type": "string",
+          "valueOptional": false,
+        },
+      ],
+      "internal": false,
+      "name": "bundle export samples",
+      "path": [
+        "bundle",
+        "export",
+        "samples",
+      ],
+      "positionals": [
+        {
+          "choices": null,
+          "name": "bundle",
+          "required": true,
+          "variadic": false,
+        },
+        {
+          "choices": null,
+          "name": "bundles",
+          "required": false,
+          "variadic": true,
+        },
+      ],
+      "summary": "paired samples of a challenge a page script answers with a cookie, one directory per round: the challenge document as served, the scripts it ran (recorded script responses, plus the dynamic ones when \`scripts start\` was on), cookies.json (the named cookies' values, the request that first sent each, set by the server or by a script) and meta.json; the answer has names, lengths and sha256 only, the files the recorded values; nothing is parsed, run or compared",
+      "usage": "tabcap bundle export samples <bundle> [<bundles>...] --cookie <name[,name]> --out <dir> [--document substr]",
+    },
+    {
+      "daemon": false,
       "example": "tabcap analyze find ./b 'Order placed'",
       "flags": [
         {
