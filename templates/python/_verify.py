@@ -8,7 +8,9 @@
 #   def fill(function: str, args: dict[str, Any]) -> dict[str, Any]
 # returns values for TODO parameters (what the page computes); without it the
 # recorded values are used. Arguments the chain takes from an earlier step's
-# reply ("derived") are read from that reply: a JSON path (" -> " enters JSON
+# reply ("derived") are read from that reply: a response header of it
+# ("header": the whole value, or the text between two recorded anchors in it,
+# e.g. a ticket inside location), a JSON path (" -> " enters JSON
 # held in a string leaf) and / or the text between two recorded anchors, after
 # the step's decode plugin turned the reply into plaintext when the value came
 # from a plugin's view (the plugin in the tabcap plugins directory is run once
@@ -214,8 +216,15 @@ def _plugin_decode(plugin: dict[str, Any], request_id: str, resp: httpx.Response
 
 def _derive(d: dict[str, Any], src: httpx.Response) -> Any:
     """The value of a derived argument in the reply it comes from; KeyError / ValueError when it is not there."""
-    data = _plugin_decode(d["plugin"], d["from"], src) if d.get("plugin") else src.content
-    text = data.decode("utf-8")
+    if d.get("header"):
+        # a response header: its lines as recorded (repeats joined by "\n"), never the body
+        lines = [x.strip() for x in src.headers.get_list(d["header"]) if x.strip()]
+        if not lines:
+            raise KeyError(f"no {d['header']} header in the reply")
+        text = "\n".join(lines)
+    else:
+        data = _plugin_decode(d["plugin"], d["from"], src) if d.get("plugin") else src.content
+        text = data.decode("utf-8")
     v: Any = text
     if d.get("path"):
         parts = d["path"].split(" -> ")
@@ -233,6 +242,8 @@ def _derive(d: dict[str, Any], src: httpx.Response) -> Any:
         if end < 0:
             raise KeyError(f"text after the value ({anchors['after']!r})")
         v = hay[start:end]
+        return json.loads(v) if d["as"] == "json" else v
+    if d.get("header"):
         return json.loads(v) if d["as"] == "json" else v
     return _as_text(v) if d["as"] == "text" else v
 
@@ -259,7 +270,8 @@ def _run_step(step: dict[str, Any], session: Session, base_url: str, replies: di
         try:
             args[k] = _derive(d, src)
         except (KeyError, ValueError, UnicodeDecodeError) as e:
-            return "fail", "-", f"{k}: not found in the reply of {d['from']} ({d.get('path') or 'text'}: {e})"
+            where = f"header {d['header']}" if d.get("header") else (d.get("path") or "text")
+            return "fail", "-", f"{k}: not found in the reply of {d['from']} ({where}: {e})"
     if hook is not None:
         filled = hook(step["function"], dict(args)) or {}
         args.update(filled)

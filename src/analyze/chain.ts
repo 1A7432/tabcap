@@ -1,7 +1,8 @@
 // `tabcap analyze chain <bundle> --request r-N`: the action chain behind one
 // request (docs/03 §8: `analyze chain` gives the chain that `export-python`
 // turns into a scaffold). From the deps graph: the target, then every request
-// whose response produced a value the chain sends (set-cookie or response body,
+// whose response produced a value the chain sends (set-cookie, another response
+// header (1.3-B, docs/04 §59) or the response body,
 // the `primary` source, followed through carried-forward inputs), de-duplicated,
 // in recording order. Each step lists what it provides to later steps and what
 // it still needs from the caller: `computed-in-page` and `unrecorded` inputs
@@ -29,15 +30,17 @@ const DATA_TYPES = new Set(["xhr", "fetch", "document"]);
 export type ChainTo = { request: string; location: InputLocation; name: string; path?: string };
 
 export type ChainProvide = {
-  kind: "set-cookie" | "response";
+  kind: "set-cookie" | "response-header" | "response";
   to: ChainTo;
   /** set-cookie: the cookie name. */
   cookie?: string;
+  /** response-header: the lowercase header name. */
+  header?: string;
   /** response: JSON path in this step's response body (absent for a text match). */
   path?: string;
   decode?: StepName[];
   match?: "exact" | "embedded";
-  /** response into a header: sent as prefix + value + suffix (`Bearer `). */
+  /** response / response-header into a header: sent as prefix + value + suffix (`Bearer `). */
   prefix?: string;
   suffix?: string;
 };
@@ -121,12 +124,13 @@ export function chainOf(g: DepsGraph, bundle: string, opts: ChainOptions = {}): 
       const root = g.root(id, input);
       const rp = root.input.primary;
       const to: ChainTo = { request: id, location: input.location, name: input.name, ...(input.path === undefined ? {} : { path: input.path }) };
-      if (rp !== null && rp.request !== undefined && (rp.kind === "set-cookie" || rp.kind === "response")) {
+      if (rp !== null && rp.request !== undefined && (rp.kind === "set-cookie" || rp.kind === "response-header" || rp.kind === "response")) {
         const list = provides.get(rp.request) ?? [];
         list.push({
           kind: rp.kind,
           to,
           ...(rp.cookie === undefined ? {} : { cookie: rp.cookie }),
+          ...(rp.header === undefined ? {} : { header: rp.header }),
           ...(rp.path === undefined ? {} : { path: rp.path }),
           ...(rp.decode === undefined ? {} : { decode: rp.decode }),
           ...(rp.match === undefined ? {} : { match: rp.match }),
@@ -209,7 +213,10 @@ export function renderChainText(r: ChainResult, o: { reveal?: boolean } = {}): s
   r.steps.forEach((s, i) => {
     const url = o.reveal === true ? s.url : red.url(s.url);
     lines.push("", `${i + 1}. ${s.id} ${s.method} ${url.length > 100 ? url.slice(0, 99) + "…" : url}`);
-    for (const p of s.provides) lines.push(`   provides ${p.kind === "set-cookie" ? `set-cookie ${p.cookie ?? ""}` : `response ${p.path ?? "(text)"}`} → ${p.to.request} ${label(p.to)}${p.prefix === undefined ? "" : ` (prefix ${JSON.stringify(p.prefix)})`}`);
+    for (const p of s.provides) {
+      const what = p.kind === "set-cookie" ? `set-cookie ${p.cookie ?? ""}` : p.kind === "response-header" ? `response-header ${p.header ?? ""}` : `response ${p.path ?? "(text)"}`;
+      lines.push(`   provides ${what} → ${p.to.request} ${label(p.to)}${p.prefix === undefined ? "" : ` (prefix ${JSON.stringify(p.prefix)})`}`);
+    }
     for (const n of s.needs) {
       const extra = [n.hints.length > 0 ? `[${n.hints.join(",")}]` : "", n.covaries.length > 0 ? `varies with ${n.covaries.join(", ")}` : "", n.via === undefined ? "" : `via ${n.via}`].filter((x) => x !== "").join(" ");
       lines.push(`   needs    ${label(n)}: ${n.class}${n.secret === undefined ? "" : ` <secret:${n.secret}>`}${extra === "" ? "" : `  ${extra}`}`);

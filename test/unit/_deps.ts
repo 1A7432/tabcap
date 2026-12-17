@@ -253,3 +253,82 @@ export async function buildReport(dir: string): Promise<string> {
     }
   });
 }
+
+// 1.3-B HEADER (docs/04 §59, docs/05 s85 shape), in recording order:
+//   r(batch)    POST /api/batch      sends x-req-id: REQ_ID; answers {ok, job: JOB_ID} with headers
+//                                    x-trace-no: TRACE_NO, x-job-id: JOB_ID, x-auth-token: HDR_TOKEN,
+//                                    x-req-id: REQ_ID (an echo), set-cookie sid=HDR_SID, server: SERVER_ID,
+//                                    content-security-policy: "default-src 'self'; report-uri /csp?id=CSP_NONCE", and two
+//                                    malformed headers (a number, a list with a non-string)
+//   r(poll)     GET  /api/poll?traceNo=TRACE_NO&job=JOB_ID   x-trace: TRACE_NO, authorization: Bearer HDR_TOKEN,
+//                                    x-req-id: REQ_ID, x-server: SERVER_ID, x-nonce: CSP_NONCE, cookie sid=HDR_SID
+//   r(redirect) GET  /api/redirect   302, location: /landed?ticket=TICKET (document)
+//   r(landed)   GET  /landed?ticket=TICKET (document; the HTML does not contain the ticket)
+//   r(use)      POST /api/use        JSON {ticket: TICKET}
+export const TRACE_NO = "3f9a0c7e5b1d2a4c6e8f0b1d";
+export const JOB_ID = "job-5e7a9c1b3d";
+export const HDR_TOKEN = "ht-8b6d4f2a0c9e7a5b";
+export const REQ_ID = "req-1a2b3c4d5e6f";
+export const HDR_SID = "hsid9c8b7a6f5e4d3c2b1a";
+export const SERVER_ID = "srv-7c9e2a41b3";
+export const CSP_NONCE = "n0nce5a7b9c1d3e";
+export const TICKET = "a1b2c3d4e5f60718";
+
+export async function buildHeaderSource(dir: string): Promise<string> {
+  return buildBundle(dir, { name: "header", created: C, seed: 18 }, async (b) => {
+    await b.request({
+      url: `${ORIGIN}/api/batch`,
+      method: "POST",
+      type: "fetch",
+      mime: JSON_MIME,
+      body: JSON.stringify({ ok: true, job: JOB_ID }),
+      reqHeaders: { "x-req-id": REQ_ID },
+      respHeaders: {
+        "x-trace-no": TRACE_NO,
+        "x-job-id": JOB_ID,
+        "x-auth-token": HDR_TOKEN,
+        "x-req-id": REQ_ID,
+        "set-cookie": `sid=${HDR_SID}; Path=/`,
+        server: SERVER_ID,
+        "content-security-policy": `default-src 'self'; report-uri /csp?id=${CSP_NONCE}`,
+      },
+      ts: C + 100,
+    });
+    // malformed headers in the stored event: a number and a list with a non-string member (untrusted input)
+    const last = b.w.append((seq) => ({
+      actor: "human",
+      tab: "t1",
+      cmd: null,
+      ts: C + 150,
+      mono: 1150,
+      kind: "request",
+      nav: null,
+      id: `r-${seq}`,
+      cdp: null,
+      type: "xhr",
+      method: "GET",
+      url: `${ORIGIN}/api/odd`,
+      urlFragment: null,
+      initiator: null,
+      request: { headers: {}, headersSource: "event", postData: null },
+      response: { status: 200, statusText: "OK", headers: { "x-odd": 42, "x-list": [7, null, "  "], "": "x" }, headersSource: "event", mimeType: null, charset: null, protocol: null, remote: null, fromCache: false, fromServiceWorker: false, fromPrefetch: false, body: null, bodyMissing: { reason: "no-content", detail: null } },
+      redirect: null,
+      timing: null,
+      outcome: "finished",
+      error: null,
+    }));
+    if (typeof last["id"] !== "string") throw new Error("odd request not written");
+    const qs = new URLSearchParams({ traceNo: TRACE_NO, job: JOB_ID }).toString();
+    await b.request({
+      url: `${ORIGIN}/api/poll?${qs}`,
+      type: "fetch",
+      mime: JSON_MIME,
+      body: JSON.stringify({ state: "done" }),
+      reqHeaders: { "x-trace": TRACE_NO, authorization: `Bearer ${HDR_TOKEN}`, "x-req-id": REQ_ID, "x-server": SERVER_ID, "x-nonce": CSP_NONCE, cookie: `sid=${HDR_SID}` },
+      ts: C + 200,
+    });
+    await b.request({ url: `${ORIGIN}/api/redirect`, type: "document", status: 302, respHeaders: { location: `/landed?ticket=${TICKET}` }, bodyMissing: "redirect", ts: C + 300 });
+    await b.request({ url: `${ORIGIN}/landed?ticket=${TICKET}`, type: "document", mime: "text/html", body: "<!doctype html><p>landing</p><script src=/landed.js></script>", ts: C + 400 });
+    await b.request({ url: `${ORIGIN}/api/use`, method: "POST", type: "fetch", mime: JSON_MIME, body: JSON.stringify({ ok: true }), postData: JSON.stringify({ ticket: TICKET }), reqHeaders: { "content-type": JSON_MIME }, ts: C + 500 });
+  });
+}

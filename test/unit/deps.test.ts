@@ -6,12 +6,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { CALLER_NAMES, DepsGraph, deps, depsFindings, depsOf, distinctive, isCallerInput, jsonLeafName, plainValue, unwrapHeaderValue, type DepsInput, type DepsResult } from "../../src/analyze/deps.ts";
+import { CALLER_NAMES, DepsGraph, deps, depsFindings, depsOf, distinctive, isCallerInput, jsonLeafName, noiseHeader, plainValue, renderDepsText, unwrapHeaderValue, type DepsInput, type DepsResult } from "../../src/analyze/deps.ts";
 import { chain, chainOf, defaultTarget, renderChainText } from "../../src/analyze/chain.ts";
 import { run } from "../../src/cli/main.ts";
 import { isRecord } from "../../src/shared/json.ts";
 import { buildBundle, tmp } from "./_analyze.ts";
-import { ACCESS_TOKEN, APP_VERSION, C, CSRF_HEX, HTML_TOKEN, PASSWORD, QUOTED, REPORTS, SECRET_REF, SIGNS, TYPED, buildClockSkew, buildFlows, buildReport, buildToken } from "./_deps.ts";
+import { ACCESS_TOKEN, APP_VERSION, C, CSP_NONCE, CSRF_HEX, HDR_SID, HDR_TOKEN, HTML_TOKEN, JOB_ID, PASSWORD, QUOTED, REPORTS, REQ_ID, SECRET_REF, SERVER_ID, SIGNS, TICKET, TRACE_NO, TYPED, buildClockSkew, buildFlows, buildHeaderSource, buildReport, buildToken } from "./_deps.ts";
 import { SLOW_IO_MS } from "./_platform.ts";
 
 const FIXTURE = join(import.meta.dir, "..", "..", "fixtures", "bundles", "sample-v0");
@@ -445,5 +445,121 @@ describe("deps: prefixed header values and caller-input (0.6-E)", () => {
     expect(isCallerInput("query", "page", ["looks-random"], ["1"])).toBe(false);
     expect(isCallerInput("query", "token", [], ["1"])).toBe(false);
     expect(isCallerInput("header", "x-auth-page", [], ["1"])).toBe(false);
+  });
+});
+
+// 1.3-B (docs/04 §59, docs/05 s85): response headers as a source. Oracle: the HEADER bundle of _deps.ts
+// (every header value and where the page sends it again is planted by construction).
+describe("deps: response-header sources (1.3-B)", () => {
+  let dir = "";
+  let res: DepsResult;
+  const ids = { batch: "", odd: "", poll: "", redirect: "", landed: "", use: "" };
+  beforeAll(async () => {
+    dir = await buildHeaderSource(join(root, "header"));
+    res = deps(dir);
+    const list = res.requests.map((q) => q.id);
+    (Object.keys(ids) as (keyof typeof ids)[]).forEach((k, i) => {
+      ids[k] = list[i] ?? "";
+    });
+  }, SLOW_IO_MS);
+  const find = (req: string, location: string, name: string): DepsInput => {
+    const i = res.requests.find((q) => q.id === req)?.inputs.find((x) => x.location === location && (x.path ?? x.name) === name);
+    if (i === undefined) throw new Error(`no ${location} ${name} in ${req}`);
+    return i;
+  };
+
+  test("a value from an earlier response header: query and header inputs, exact; an edge; not computed-in-page", () => {
+    expect(res.requests.length).toBe(6);
+    for (const [loc, n] of [["query", "traceNo"], ["header", "x-trace"]] as const) {
+      const i = find(ids.poll, loc, n);
+      expect([n, i.class, i.primary]).toEqual([n, "response-header", { kind: "response-header", request: ids.batch, header: "x-trace-no", match: "exact" }]);
+      expect(res.edges).toContainEqual({ kind: "response-header", from: { request: ids.batch, header: "x-trace-no" }, to: { request: ids.poll, location: loc, name: n } });
+    }
+    expect(res.unresolved.some((u) => u.name === "traceNo" || u.name === "x-trace")).toBe(false);
+    expect(TRACE_NO).toMatch(/^[0-9a-f]{24}$/);
+  });
+
+  test("a value inside a longer header value (location): embedded; it outranks the earlier request that carried it", () => {
+    const landed = find(ids.landed, "query", "ticket");
+    expect(landed.primary).toEqual({ kind: "response-header", request: ids.redirect, header: "location", match: "embedded" });
+    const use = find(ids.use, "body", "$.ticket");
+    expect(use.class).toBe("response-header");
+    expect(use.primary).toEqual({ kind: "response-header", request: ids.redirect, header: "location", match: "embedded" });
+    // one recorded occurrence: the single-sample constant comes last, as always
+    expect(use.sources.map((x) => x.kind)).toEqual(["response-header", "request", "constant"]);
+    expect(TICKET.length).toBe(16);
+  });
+
+  test("header and body carry the same value: the header is primary, both are sources", () => {
+    const job = find(ids.poll, "query", "job");
+    expect(job.primary).toEqual({ kind: "response-header", request: ids.batch, header: "x-job-id", match: "exact" });
+    expect(job.sources).toEqual([
+      { kind: "response-header", request: ids.batch, header: "x-job-id", match: "exact" },
+      { kind: "response", request: ids.batch, path: "$.job", decode: [], match: "exact" },
+      { kind: "constant", samples: 1 },
+    ]);
+    expect(JOB_ID.length).toBeGreaterThan(8);
+  });
+
+  test("a Bearer header from a response header: the source carries the prefix", () => {
+    const auth = find(ids.poll, "header", "authorization");
+    expect(auth.primary).toEqual({ kind: "response-header", request: ids.batch, header: "x-auth-token", match: "exact", prefix: "Bearer " });
+    expect(HDR_TOKEN.length).toBeGreaterThan(8);
+  });
+
+  test("noise headers are no source (server, content-security-policy); set-cookie keeps its own kind", () => {
+    for (const n of ["x-server", "x-nonce"]) {
+      const i = find(ids.poll, "header", n);
+      // only the single-sample constant every input of a lone request has; no response-header source
+      expect([n, i.class, i.sources]).toEqual([n, "constant", [{ kind: "constant", samples: 1 }]]);
+    }
+    expect([SERVER_ID.length, CSP_NONCE.length].every((l) => l >= 8)).toBe(true);
+    const sid = find(ids.poll, "cookie", "sid");
+    expect(sid.primary).toEqual({ kind: "set-cookie", request: ids.batch, cookie: "sid" });
+    expect(sid.sources.some((x) => x.kind === "response-header")).toBe(false);
+    expect(HDR_SID.length).toBeGreaterThan(8);
+    for (const h of ["set-cookie", "date", "content-type", "server", "vary", "access-control-allow-origin", "access-control-expose-headers", "content-security-policy", "content-security-policy-report-only", "alt-svc", "via"]) expect([h, noiseHeader(h)]).toEqual([h, true]);
+    for (const h of ["location", "x-trace-no", "etag", "link", "x-request-id"]) expect([h, noiseHeader(h)]).toEqual([h, false]);
+  });
+
+  test("echo rule: a value the page sent before the response echoed it in a header is carried forward, not taken from the header", () => {
+    expect(find(ids.batch, "header", "x-req-id").sources.some((x) => x.kind === "response-header")).toBe(false);
+    const again = find(ids.poll, "header", "x-req-id");
+    expect(again.primary).toEqual({ kind: "request", request: ids.batch, path: "header:x-req-id" });
+    expect(again.sources.some((x) => x.kind === "response-header")).toBe(false);
+    expect(REQ_ID.length).toBeGreaterThan(8);
+  });
+
+  test("malformed stored headers (a number, a list with non-strings, an empty name) are skipped, no crash", () => {
+    expect(res.requests.find((q) => q.id === ids.odd)?.url).toBe("http://127.0.0.1:4310/api/odd");
+    expect(res.warnings.filter((w) => !w.includes("not finished"))).toEqual([]);
+  });
+
+  test("text report, chain provides and findings: header:<name> evidence, 实测 for a whole header value, 推断 inside one", async () => {
+    const text = renderDepsText(res);
+    expect(text).toContain(`${ids.batch} response-header x-trace-no`);
+    expect(text).toContain(`${ids.redirect} response-header location (embedded)`);
+    const c = chain(dir, { request: ids.poll });
+    expect(c.steps.map((x) => x.id)).toEqual([ids.batch, ids.poll]);
+    expect(c.steps[0]?.provides).toContainEqual({ kind: "response-header", to: { request: ids.poll, location: "query", name: "traceNo" }, header: "x-trace-no", match: "exact" });
+    expect(c.steps[0]?.provides).toContainEqual({ kind: "response-header", to: { request: ids.poll, location: "header", name: "authorization" }, header: "x-auth-token", match: "exact", prefix: "Bearer " });
+    expect(renderChainText(c)).toContain(`provides response-header x-trace-no → ${ids.poll} query traceNo`);
+    const cu = chain(dir, { request: ids.use });
+    expect(cu.steps.map((x) => x.id)).toEqual([ids.redirect, ids.use]);
+    expect(cu.todo).toEqual([]);
+    const g = DepsGraph.open(dir);
+    const fs = depsFindings(g, depsOf(g, dir));
+    const trace = fs.find((f) => f.claim.startsWith("query traceNo of"));
+    expect(trace?.claim).toBe(`query traceNo of ${ids.poll} comes from ${ids.batch} response-header x-trace-no`);
+    expect(trace?.grade).toBe("实测");
+    expect(trace?.evidence).toEqual([
+      { request: ids.batch, path: "header:x-trace-no" },
+      { request: ids.poll, path: "query:traceNo" },
+    ]);
+    expect(fs.find((f) => f.claim.startsWith("header authorization of"))?.grade).toBe("实测");
+    const ticket = fs.filter((f) => f.claim.includes("ticket"));
+    expect(ticket.length).toBeGreaterThan(0);
+    expect(ticket.every((f) => f.grade === "推断")).toBe(true);
+    for (const v of [TRACE_NO, TICKET, HDR_TOKEN]) expect(JSON.stringify(fs).includes(v)).toBe(false);
   });
 });

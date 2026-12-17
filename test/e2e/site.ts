@@ -3219,3 +3219,91 @@ ${listen("frame")}</script>`;
   });
   return { origin: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
 }
+
+// ---------------------------------------------------------------- s85 header-source (docs/04 §59, docs/05 s85)
+// A value a page takes from a response HEADER and sends on: POST /s85/batch
+// answers {"ok":true} with `x-trace-no: <24 lowercase hex, new each time>`;
+// the page reads that header and sends GET /s85/poll?traceNo=<it> with header
+// `x-trace: <it>`. GET /s85/redirect answers 302 with
+// `location: /s85/landed?ticket=<16 lowercase hex>`; the landed page's script
+// sends the ticket as the JSON field `ticket` to POST /s85/use (the landed
+// HTML does not contain it). Oracle: `issued` (every x-trace-no handed out),
+// `tickets` (every ticket handed out), `polls` / `uses` (what came back).
+export const HEADER_SOURCE_TITLE = "响应头来源 s85";
+export type HeaderSourceSite = {
+  origin: string;
+  issued: string[];
+  tickets: string[];
+  polls: { traceNo: string | null; header: string | null }[];
+  uses: unknown[];
+  stop: () => void;
+};
+
+export function startHeaderSourceSite(): HeaderSourceSite {
+  const issued: string[] = [];
+  const tickets: string[] = [];
+  const polls: { traceNo: string | null; header: string | null }[] = [];
+  const uses: unknown[] = [];
+  const hex = (bytes: number): string => Buffer.from(crypto.getRandomValues(new Uint8Array(bytes))).toString("hex");
+  const html = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" };
+  const json = (v: unknown, status = 200, extra: Record<string, string> = {}) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...extra } });
+  const page = `<!doctype html><meta charset=utf-8><title>${HEADER_SOURCE_TITLE}</title>
+<button id=batch>批量</button> <p id=out>idle</p>
+<script>
+document.getElementById("batch").onclick = async () => {
+  const r = await fetch("/s85/batch", { method: "POST" });
+  await r.json();
+  const t = r.headers.get("x-trace-no");
+  const p = await fetch("/s85/poll?traceNo=" + encodeURIComponent(t), { headers: { "x-trace": t } });
+  const j = await p.json();
+  document.getElementById("out").textContent = "polled " + j.state;
+};
+</script>`;
+  const landed = `<!doctype html><meta charset=utf-8><title>${HEADER_SOURCE_TITLE} landed</title>
+<p id=out>landing</p>
+<script>
+const ticket = new URLSearchParams(location.search).get("ticket");
+fetch("/s85/use", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ticket }) })
+  .then((r) => r.json())
+  .then((j) => { document.getElementById("out").textContent = "used " + j.ok; });
+</script>`;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const u = new URL(req.url);
+      const p = u.pathname;
+      if (p === "/s85") return new Response(page, { headers: html });
+      if (p === "/s85/batch" && req.method === "POST") {
+        const t = hex(12);
+        issued.push(t);
+        return json({ ok: true }, 200, { "x-trace-no": t });
+      }
+      if (p === "/s85/poll") {
+        const traceNo = u.searchParams.get("traceNo");
+        const header = req.headers.get("x-trace");
+        polls.push({ traceNo, header });
+        return traceNo !== null && issued.includes(traceNo) && header === traceNo ? json({ state: "done" }) : json({ state: "unknown" }, 400);
+      }
+      if (p === "/s85/redirect") {
+        const t = hex(8);
+        tickets.push(t);
+        return new Response(null, { status: 302, headers: { location: `/s85/landed?ticket=${t}`, "cache-control": "no-store" } });
+      }
+      if (p === "/s85/landed") return new Response(landed, { headers: html });
+      if (p === "/s85/use" && req.method === "POST") {
+        let body: unknown = null;
+        try {
+          body = await req.json();
+        } catch {
+          body = null;
+        }
+        uses.push(body);
+        const t = typeof body === "object" && body !== null && "ticket" in body ? body.ticket : null;
+        return typeof t === "string" && tickets.includes(t) ? json({ ok: true }) : json({ ok: false }, 400);
+      }
+      return new Response("nf", { status: p === "/favicon.ico" ? 204 : 404 });
+    },
+  });
+  return { origin: `http://127.0.0.1:${server.port}`, issued, tickets, polls, uses, stop: () => server.stop(true) };
+}
