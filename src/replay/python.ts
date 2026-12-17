@@ -47,7 +47,7 @@ import { isBinaryMime, jsonPathIndex, jsonPathKey, parseJsonDoc, shannonEntropy,
 import { looksEncrypted } from "../analyze/find.ts";
 import { flattenJson, globMatcher, headerJoined, HOP_BY_HOP, isBrowserHeader, replayableRequests, requestBodyBytes } from "./common.ts";
 import { DEFAULT_HEADERS, normHeader } from "./check.ts";
-import { DepsGraph, type ResolvedInput } from "../analyze/deps.ts";
+import { DepsGraph, sourceHeaderLines, type ResolvedInput } from "../analyze/deps.ts";
 import { chainOf, latestTarget, type ChainResult } from "../analyze/chain.ts";
 import { decodedPayload } from "../analyze/views.ts";
 import { resolveDecodeCommand, type DecodePlugin } from "../daemon/hooks/decode.ts";
@@ -383,6 +383,7 @@ function depsNote(i: ResolvedInput, fnOf: (request: string) => string | null): s
   const fn = p.request === undefined ? null : fnOf(p.request);
   const who = p.request === undefined ? "" : ` of ${fn ?? "?"} (${p.request})`;
   if (p.kind === "response") return `response${who} ${p.path ?? "(text)"}${(p.decode ?? []).length > 0 ? ` [${(p.decode ?? []).join(",")}]` : ""}${wrapNote(p.prefix, p.suffix)}`;
+  if (p.kind === "response-header") return `response header ${p.header ?? ""}${who}${p.match === "embedded" ? " (inside the value)" : ""}${wrapNote(p.prefix, p.suffix)}`;
   if (p.kind === "set-cookie") return `set-cookie ${p.cookie ?? ""}${who}`;
   if (p.kind === "action") return `recorded user input (action @${p.action ?? ""})`;
   return `${p.kind}${extra === "" ? "" : ` (${extra})`}`;
@@ -450,9 +451,9 @@ function planFunction(
         arg = mkArg(p.name, p.location, "Any", true, jsonSample, v0 !== null, `computed in the page: ${note}`, src);
         arg.todo = TODO_MARK;
         todoArgs.push({ arg, why: `${p.location} ${p.name}${sig} ${note}` });
-      } else if (di.class === "response" || di.class === "action") {
+      } else if (di.class === "response" || di.class === "response-header" || di.class === "action") {
         arg = mkArg(p.name, p.location, p.location === "json" ? pyTypeOf(jsonSample) : "str", false, jsonSample, v0 !== null, note, src);
-        const pre = di.class === "response" && p.location === "header" ? di.primary?.prefix : undefined;
+        const pre = (di.class === "response" || di.class === "response-header") && p.location === "header" ? di.primary?.prefix : undefined;
         if (pre !== undefined) {
           arg.wrap = { prefix: pre, suffix: di.primary?.suffix ?? "" };
           arg.sample = unwrapValue(arg.sample, arg.wrap);
@@ -781,6 +782,8 @@ type VerifyBody =
 type Derivation = {
   from: string;
   as: "text" | "json";
+  /** 1.3-B: the value is (in) this response header of the reply, not its body. */
+  header?: string;
   path?: string;
   text?: { before: string; after: string };
   plugin?: { name: string; dir: string; command: string[]; timeoutMs: number };
@@ -862,6 +865,26 @@ function derivationOf(
   return { ...base, as: typeof value === "string" ? "text" : "json", text: anchors };
 }
 
+/**
+ * 1.3-B: how verify() takes an argument from a response header of its
+ * producer's reply: the whole header value (exact, one recorded line), else
+ * the recorded text around the value inside the header's lines ("\n"-joined,
+ * as verify joins them), e.g. a ticket inside `location`.
+ */
+function headerDerivationOf(rp: { request: string; header: string; match?: "exact" | "embedded" | undefined }, producer: RequestEvent | undefined, value: unknown): Derivation | string {
+  const where = `${rp.request} response header ${rp.header}`;
+  if (rp.header === "") return `${where}: no header name`;
+  if (typeof value !== "string" && typeof value !== "number") return `${where} is not a plain value verify can find again`;
+  const lines = producer === undefined ? [] : sourceHeaderLines(producer).filter((h) => h.name === rp.header).map((h) => h.value);
+  if (lines.length === 0) return `${where} is not in the recorded reply`;
+  // a header value is text; a number sent as a JSON number is parsed back (as: json)
+  const base: Derivation = { from: rp.request, as: typeof value === "string" ? "text" : "json", header: rp.header };
+  if (rp.match === "exact" && lines.length === 1 && lines[0] === String(value)) return base;
+  const anchors = textAnchors(lines.join("\n"), String(value));
+  if (anchors === null) return `${where}: the value has no unique place in the recorded header value`;
+  return { ...base, text: anchors };
+}
+
 /** What the recording answered, in the terms of replay check (status, selected headers, body per path / hash). */
 function expectOf(r: RequestEvent, ctx: Ctx): VerifyStep["expect"] {
   const resp = r.response;
@@ -937,11 +960,16 @@ function verifyExpected(
         const di = inputs.find((i) => i.key === k);
         if (di !== undefined) {
           const rp = graph.root(r.id, di).input.primary;
-          if (rp?.kind === "response" && rp.request !== undefined) {
+          if ((rp?.kind === "response" || rp?.kind === "response-header") && rp.request !== undefined) {
             // 0.7-E: every input the chain resolves from an earlier reply is taken from that reply when verify can reproduce how
-            const d = inChain.has(rp.request)
-              ? derivationOf({ ...rp, request: rp.request }, byRef.get(rp.request) ?? graph.byId.get(rp.request), a.source.location === "json" ? "json" : "text", unwrapValue(v.value, a.wrap), ctx)
-              : `${rp.request} is not a step of the chain`;
+            // (1.3-B: a response header's value from that reply's headers)
+            const producer = byRef.get(rp.request) ?? graph.byId.get(rp.request);
+            const as = a.source.location === "json" ? "json" : "text";
+            const d = !inChain.has(rp.request)
+              ? `${rp.request} is not a step of the chain`
+              : rp.kind === "response-header"
+                ? headerDerivationOf({ request: rp.request, header: rp.header ?? "", match: rp.match }, producer, unwrapValue(v.value, a.wrap))
+                : derivationOf({ ...rp, request: rp.request }, producer, as, unwrapValue(v.value, a.wrap), ctx);
             if (typeof d !== "string") {
               derived[a.py] = d;
               continue;
@@ -978,7 +1006,7 @@ function chainReadme(chain: ChainResult, redacted: boolean): string {
     "",
     "## The action chain, TODOs and `verify()`",
     "",
-    `This client follows the action chain (\`tabcap analyze deps\` / \`analyze chain\`): target \`${chain.target}\`, ${chain.steps.length} step(s) (${chain.steps.map((s) => `\`${s.id}\``).join(" → ")}). Inputs with no source in the recording (\`computed-in-page\`) are parameters defaulting to \`TODO\`; values the caller chooses (\`caller-input\`: page, page size, period, search term …) are plain parameters whose default is the recorded value; values from an earlier step's response are parameters the caller or \`verify()\` takes from that step's reply; cookies travel in the \`Session\` cookie jar.`,
+    `This client follows the action chain (\`tabcap analyze deps\` / \`analyze chain\`): target \`${chain.target}\`, ${chain.steps.length} step(s) (${chain.steps.map((s) => `\`${s.id}\``).join(" → ")}). Inputs with no source in the recording (\`computed-in-page\`) are parameters defaulting to \`TODO\`; values the caller chooses (\`caller-input\`: page, page size, period, search term …) are plain parameters whose default is the recorded value; values from an earlier step's response (its body or one of its headers) are parameters the caller or \`verify()\` takes from that step's reply; cookies travel in the \`Session\` cookie jar.`,
     "",
     "The caller's agent works in this order:",
     "",
@@ -1123,7 +1151,7 @@ export function exportPython(opts: ExportOptions): ExportResult {
   // among the exported requests (latestTarget: the data-bearing one that started last, 0.6-C).
   if (opts.request !== undefined && opts.chain === false) throw new TabcapError("usage", "--request picks the chain target; it cannot go with --no-chain", "Drop one of them.");
   const graph = opts.chain === false ? null : DepsGraph.of(reader);
-  const linked = graph !== null && chosen.some((r) => graph.inputs(r.id).some((i) => i.primary !== null && (i.primary.kind === "set-cookie" || i.primary.kind === "response")));
+  const linked = graph !== null && chosen.some((r) => graph.inputs(r.id).some((i) => i.primary !== null && (i.primary.kind === "set-cookie" || i.primary.kind === "response-header" || i.primary.kind === "response")));
   const chainMode = graph !== null && (opts.chain === true || opts.request !== undefined || linked);
   let chain: ChainResult | null = null;
   if (graph !== null && chainMode) {

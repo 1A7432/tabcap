@@ -8,6 +8,14 @@
 // searched only among events before the value was first sent:
 //   set-cookie   an earlier response's set-cookie (cookie inputs: name and
 //                value; other inputs: value, distinctive values only)
+//   response-header
+//                an earlier response's header other than set-cookie and the
+//                fixed NOISE_HEADERS table (1.3-B, docs/04 §59): the whole
+//                trimmed value equals the input (exact), or a distinctive
+//                value of >= 8 characters is a token of a longer header value
+//                such as `location` (embedded); no decode chain; usable from
+//                the response headers' arrival (`timing.responseStart`), like
+//                set-cookie
 //   response     a leaf of an earlier response body after the analyze decode
 //                chain (JSON path as `analyze find` reports it), or a token in
 //                text / HTML (distinctive values of >= 8 characters only)
@@ -18,7 +26,9 @@
 //   constant     the same value in every recorded occurrence (analyze diff
 //                grouping; a single occurrence counts, hint `single-sample`)
 //   timestamp    analyze diff's timestamp class
-// Priority set-cookie > response > action > request > constant > timestamp;
+// Priority set-cookie > response-header > response > action > request >
+// constant > timestamp (a value in both a header and a body: the header is
+// primary, both are listed);
 // the first source is `primary`. No source: `unrecorded` for cookies (the
 // browser held them before the recording); `caller-input` (0.6-E) for a value
 // the caller chooses (CALLER_NAMES / plain value shapes below, never
@@ -28,12 +38,13 @@
 // values URL-decoded (URLSearchParams); JSON scalars stringified. A header
 // value with a well-known scheme prefix (`Bearer `, `Basic `, `Token `,
 // `JWT `) or in quotes is also compared without them against response leaves
-// (0.6-E); such a source carries `prefix` (and `suffix` for a closing quote).
-// Echo rule: a producer (set-cookie, response, action) only counts when it
+// and response headers (0.6-E, 1.3-B); such a source carries `prefix` (and
+// `suffix` for a closing quote).
+// Echo rule: a producer (set-cookie, response-header, response, action) only counts when it
 // happened before the value was first sent by any request; a value the page
 // sent before any response carried it was not derived from that response.
 // Order: two requests compare on the monotonic clock (start `timing.start`,
-// set-cookie `timing.responseStart`, body `mono`, the end), the wall clock
+// set-cookie / response headers `timing.responseStart`, body `mono`, the end), the wall clock
 // only when one side has none (actions, unread bodies; docs/04 §6).
 // Decoded views (0.6-B, views.ts): a request body with a decode plugin's view
 // gives its inputs from the plaintext (JSON leaves / form fields), and a
@@ -41,7 +52,9 @@
 // `plugin:<name>` first in `decode`. The original bytes are not read then.
 // Oracle: test/unit/deps.test.ts builds bundles with known value flows (each
 // case states the flow it plants); test/e2e/v04a.e2e.test.ts records docs/05
-// s06 and s07 on the range site, expected values from the site.
+// s06 and s07 on the range site, expected values from the site;
+// test/e2e/v13b.e2e.test.ts records docs/05 s85 (a value in `x-trace-no`, a
+// ticket inside `location`), expected values from what the site issued.
 // Reproduce: bun test test/unit/deps.test.ts
 
 import { TabcapError } from "../shared/envelope.ts";
@@ -69,13 +82,15 @@ const MAX_BODY_RUNS = 16;
 const DEFERRED_PREFIX = "<deferred";
 
 export type InputLocation = "query" | "body" | "header" | "cookie";
-export type SourceKind = "set-cookie" | "response" | "action" | "request" | "constant" | "timestamp";
+export type SourceKind = "set-cookie" | "response-header" | "response" | "action" | "request" | "constant" | "timestamp";
 export type DepsClass = SourceKind | "computed-in-page" | "unrecorded" | "caller-input";
 
 export type DepsSource = {
   kind: SourceKind;
-  /** set-cookie / response / request: the request that carried the value. */
+  /** set-cookie / response-header / response / request: the request that carried the value. */
   request?: string;
+  /** response-header: the lowercase header name. */
+  header?: string;
   /** response: JSON path of the leaf (" -> " joins nested documents), absent for text; request: `<location>:<name or JSON path>`. */
   path?: string;
   /** set-cookie: cookie name. */
@@ -84,13 +99,13 @@ export type DepsSource = {
   action?: number;
   /** response: decode steps applied (analyze find step names). */
   decode?: StepName[];
-  /** response: the leaf / text is the value (exact) or contains it as a token (embedded). */
+  /** response / response-header: the leaf / text / header value is the value (exact) or contains it as a token (embedded). */
   match?: "exact" | "embedded";
   /** action: the store reference of a `--secret` fill. */
   secret?: string;
   /** constant / timestamp: recorded occurrences compared. */
   samples?: number;
-  /** response, header inputs: the value is sent as prefix + leaf + suffix (`Bearer `, a quote). */
+  /** response / response-header, header inputs: the value is sent as prefix + leaf + suffix (`Bearer `, a quote). */
   prefix?: string;
   suffix?: string;
 };
@@ -110,8 +125,8 @@ export type DepsInput = {
 export type DepsRequest = { id: string; method: string; url: string; inputs: DepsInput[] };
 
 export type DepsEdge = {
-  kind: "set-cookie" | "response" | "request";
-  from: { request: string; path?: string; cookie?: string };
+  kind: "set-cookie" | "response-header" | "response" | "request";
+  from: { request: string; path?: string; cookie?: string; header?: string };
   to: { request: string; location: InputLocation; name: string; path?: string };
 };
 
@@ -136,6 +151,7 @@ type When = { t: number; mono: number | null; seq: number };
 type RawInput = { location: InputLocation; name: string; path?: string; key: string; value: string; diffLoc: ParamLocation; diffName: string };
 type SetCookieRec = { request: string; name: string; value: string; when: When };
 type BodyRec = { request: string; path: string | null; decode: StepName[]; match: "exact" | "embedded"; when: When };
+type HeaderRec = { request: string; header: string; match: "exact" | "embedded"; when: When };
 type ActionRec = { seq: number; value: string; when: When; secret: string | null };
 type SentRec = { request: string; location: InputLocation; label: string; when: When };
 
@@ -276,10 +292,12 @@ function toRawInputs(params: ReadonlyMap<string, string>): RawInput[] {
   return out.sort((a, b) => rank[a.location] - rank[b.location]);
 }
 
+/** Token shapes a value is looked for inside a longer text: wide (base64 / URL-ish runs), then narrow (word runs, dotted). */
+const WIDE = /[A-Za-z0-9._~+/=-]+/g;
+const NARROW = /[A-Za-z0-9_~-]+(?:\.[A-Za-z0-9_~-]+)*/g;
+
 /** A set matcher: a whole leaf / text equal to a value, or a token of a longer text. */
 function setMatcher(exact: ReadonlySet<string>, embedded: ReadonlySet<string>): Matcher {
-  const WIDE = /[A-Za-z0-9._~+/=-]+/g;
-  const NARROW = /[A-Za-z0-9_~-]+(?:\.[A-Za-z0-9_~-]+)*/g;
   return (s) => {
     const t = s.trim();
     if (exact.has(t)) return { index: s.indexOf(t), length: t.length, haystack: s };
@@ -307,6 +325,57 @@ export function setCookiePairs(r: RequestEvent): { name: string; value: string }
     }
   }
   return out;
+}
+
+/**
+ * 1.3-B (docs/04 §59): response headers never searched as a value source.
+ * set-cookie has its own kind; the rest is transport, caching and security
+ * noise whose values are dates, sizes, types or policies, not values a page
+ * carries forward. Fixed; listed in docs/04 §59.1.
+ */
+export const NOISE_HEADERS: readonly string[] = [
+  "set-cookie", "date", "content-length", "content-type", "content-encoding", "transfer-encoding", "connection", "keep-alive", "server", "vary",
+  "cache-control", "expires", "age", "last-modified", "accept-ranges", "strict-transport-security", "x-content-type-options", "x-frame-options",
+  "x-xss-protection", "alt-svc", "via",
+];
+/** Name prefixes of NOISE_HEADERS (`access-control-*`, `content-security-policy*`). */
+export const NOISE_HEADER_PREFIXES: readonly string[] = ["access-control-", "content-security-policy"];
+const NOISE_SET: ReadonlySet<string> = new Set(NOISE_HEADERS);
+
+/** A response header that is never a value source (NOISE_HEADERS, NOISE_HEADER_PREFIXES). */
+export const noiseHeader = (name: string): boolean => NOISE_SET.has(name) || NOISE_HEADER_PREFIXES.some((p) => name.startsWith(p));
+
+/**
+ * The response headers searched for sources, one entry per value line: names
+ * lowercased, repeated headers and "\n"-joined lines (CDP's way of repeating a
+ * header) split, values trimmed, empty ones, noise headers and anything that
+ * is not a string (untrusted input) dropped.
+ */
+export function sourceHeaderLines(r: RequestEvent): { name: string; value: string }[] {
+  const h: unknown = r.response?.headers;
+  if (!isRecord(h)) return [];
+  const out: { name: string; value: string }[] = [];
+  for (const [rawName, raw] of Object.entries(h)) {
+    const name = rawName.toLowerCase();
+    if (name === "" || name.startsWith(":") || noiseHeader(name)) continue;
+    const values: unknown[] = Array.isArray(raw) ? raw : [raw];
+    for (const v of values) {
+      if (typeof v !== "string") continue;
+      for (const line of v.split("\n")) {
+        const value = line.trim();
+        if (value !== "") out.push({ name, value });
+      }
+    }
+  }
+  return out;
+}
+
+/** The part of a sent value a prefixed / quoted source stands for (`Bearer <leaf>` → `<leaf>`); null when the value does not have that shape. */
+function unwrapFor(value: string, s: DepsSource): string | null {
+  const pre = s.prefix ?? "";
+  const suf = s.suffix ?? "";
+  if (pre === "" && suf === "") return value;
+  return value.startsWith(pre) && value.endsWith(suf) && value.length >= pre.length + suf.length ? value.slice(pre.length, value.length - suf.length).trim() : null;
 }
 
 const SECRET = /^<secret:([^<>]+)>$/;
@@ -341,6 +410,7 @@ export class DepsGraph {
   private readonly cookiesByName = new Map<string, SetCookieRec[]>();
   private readonly cookiesByValue = new Map<string, SetCookieRec[]>();
   private readonly bodies = new Map<string, BodyRec[]>();
+  private readonly headers = new Map<string, HeaderRec[]>();
   private readonly actions = new Map<string, ActionRec[]>();
   private readonly resolved = new Map<string, ResolvedInput[]>();
   private readonly when = new Map<string, When>();
@@ -358,7 +428,9 @@ export class DepsGraph {
     this.indexInputs();
     this.indexSetCookies();
     this.indexActions();
-    this.indexBodies();
+    const wanted = this.wantedValues();
+    this.indexHeaders(wanted);
+    this.indexBodies(wanted);
   }
 
   static open(dir: string): DepsGraph {
@@ -470,7 +542,8 @@ export class DepsGraph {
     }
   }
 
-  private indexBodies(): void {
+  /** Values a response is searched for: every distinctive input value, and a header input's value without its scheme prefix / quotes. */
+  private wantedValues(): Set<string> {
     const exact = new Set<string>();
     for (const inputs of this.raw.values()) {
       for (const i of inputs) {
@@ -479,6 +552,44 @@ export class DepsGraph {
         if (u !== null && distinctive(u.inner.trim())) exact.add(u.inner.trim());
       }
     }
+    return exact;
+  }
+
+  /**
+   * 1.3-B: response headers (sourceHeaderLines) as sources. A header value
+   * equal to a wanted value is `exact`; a wanted value of >= 8 characters that
+   * is a whole token of a longer header value (WIDE / NARROW, as in bodies) is
+   * `embedded`. No decode step.
+   */
+  private indexHeaders(exact: ReadonlySet<string>): void {
+    if (exact.size === 0) return;
+    const add = (value: string, rec: HeaderRec) => {
+      const list = this.headers.get(value) ?? [];
+      if (!list.some((x) => x.request === rec.request && x.header === rec.header)) list.push(rec);
+      this.headers.set(value, list);
+    };
+    for (const r of this.requests) {
+      const lines = sourceHeaderLines(r);
+      if (lines.length === 0) continue;
+      const when: When = { t: headersAt(r), mono: headersMono(r), seq: r.seq };
+      for (const { name, value } of lines) {
+        if (exact.has(value)) {
+          add(value, { request: r.id, header: name, match: "exact", when });
+          continue;
+        }
+        if (value.length <= MIN_EMBEDDED_LENGTH) continue;
+        for (const re of [WIDE, NARROW]) {
+          re.lastIndex = 0;
+          for (let m = re.exec(value); m !== null; m = re.exec(value)) {
+            const tok = m[0];
+            if (tok.length >= MIN_EMBEDDED_LENGTH && tok !== value && exact.has(tok)) add(tok, { request: r.id, header: name, match: "embedded", when });
+          }
+        }
+      }
+    }
+  }
+
+  private indexBodies(exact: ReadonlySet<string>): void {
     if (exact.size === 0) return;
     let budgetWarned = false;
     for (const r of this.requests) {
@@ -550,18 +661,29 @@ export class DepsGraph {
     const cookies = isCookie ? (this.cookiesByName.get(cookieName) ?? []).filter((c) => c.value === v) : distinctive(v) ? (this.cookiesByValue.get(v) ?? []) : [];
     for (const c of latestFirst(cookies.filter((c) => c.request !== r.id && before(c.when, isCookie ? fsCookie : fs)))) sources.push({ kind: "set-cookie", request: c.request, cookie: c.name });
 
+    // a header input's value without its scheme prefix / quotes (`Authorization: Bearer <access_token>`),
+    // looked up only when the whole value has no source of the same kind
+    const u = i.location === "header" ? unwrapHeaderValue(v) : null;
+    const inner = u?.inner.trim() ?? "";
+    const fi = u === null ? undefined : this.firstSent.get(inner);
+    const fsInner = fi !== undefined && before(fi, fs) ? fi : fs;
+    const wrapped = u !== null && distinctive(inner) ? u : null;
+
+    // response header (1.3-B)
+    const hdr = distinctive(v) ? (this.headers.get(v) ?? []).filter((h) => h.request !== r.id && before(h.when, fs)) : [];
+    for (const h of latestFirst(hdr)) sources.push({ kind: "response-header", request: h.request, header: h.header, match: h.match });
+    if (wrapped !== null && hdr.length === 0) {
+      const hits = (this.headers.get(inner) ?? []).filter((h) => h.request !== r.id && before(h.when, fsInner));
+      for (const h of latestFirst(hits)) sources.push({ kind: "response-header", request: h.request, header: h.header, match: h.match, prefix: wrapped.prefix, ...(wrapped.suffix === "" ? {} : { suffix: wrapped.suffix }) });
+    }
+
     // response body
     const direct = distinctive(v) ? (this.bodies.get(v) ?? []).filter((b) => b.request !== r.id && before(b.when, fs)) : [];
     for (const b of latestFirst(direct)) sources.push({ kind: "response", request: b.request, ...(b.path === null ? {} : { path: b.path }), decode: b.decode, match: b.match });
-    // a header value without its scheme prefix / quotes (`Authorization: Bearer <access_token>`)
-    const u = i.location === "header" && direct.length === 0 ? unwrapHeaderValue(v) : null;
-    const inner = u?.inner.trim() ?? "";
-    if (u !== null && distinctive(inner)) {
-      const fi = this.firstSent.get(inner);
-      const fsInner = fi !== undefined && before(fi, fs) ? fi : fs;
+    if (wrapped !== null && direct.length === 0) {
       const hits = (this.bodies.get(inner) ?? []).filter((b) => b.request !== r.id && before(b.when, fsInner));
       for (const b of latestFirst(hits)) {
-        sources.push({ kind: "response", request: b.request, ...(b.path === null ? {} : { path: b.path }), decode: b.decode, match: b.match, prefix: u.prefix, ...(u.suffix === "" ? {} : { suffix: u.suffix }) });
+        sources.push({ kind: "response", request: b.request, ...(b.path === null ? {} : { path: b.path }), decode: b.decode, match: b.match, prefix: wrapped.prefix, ...(wrapped.suffix === "" ? {} : { suffix: wrapped.suffix }) });
       }
     }
 
@@ -667,8 +789,8 @@ export function depsOf(g: DepsGraph, bundle: string, opts: DepsOptions = {}): De
     for (const i of inputs) {
       const to = { request: r.id, location: i.location, name: i.name, ...(i.path === undefined ? {} : { path: i.path }) };
       const p = i.primary;
-      if (p !== null && p.request !== undefined && (p.kind === "set-cookie" || p.kind === "response" || p.kind === "request")) {
-        edges.push({ kind: p.kind, from: { request: p.request, ...(p.path === undefined ? {} : { path: p.path }), ...(p.cookie === undefined ? {} : { cookie: p.cookie }) }, to });
+      if (p !== null && p.request !== undefined && (p.kind === "set-cookie" || p.kind === "response-header" || p.kind === "response" || p.kind === "request")) {
+        edges.push({ kind: p.kind, from: { request: p.request, ...(p.path === undefined ? {} : { path: p.path }), ...(p.cookie === undefined ? {} : { cookie: p.cookie }), ...(p.header === undefined ? {} : { header: p.header }) }, to });
       }
       if (i.class === "computed-in-page" || i.class === "unrecorded") unresolved.push({ ...to, class: i.class });
     }
@@ -687,6 +809,8 @@ function describeSource(s: DepsSource | null): string {
   switch (s.kind) {
     case "set-cookie":
       return `${s.request ?? ""} set-cookie ${s.cookie ?? ""}`;
+    case "response-header":
+      return `${s.request ?? ""} response-header ${s.header ?? ""}${s.match === "embedded" ? " (embedded)" : ""}${s.prefix === undefined ? "" : ` (prefix ${JSON.stringify(s.prefix)})`}`;
     case "response":
       return `${s.request ?? ""} response ${s.path ?? "(text)"}${s.decode !== undefined && s.decode.length > 0 ? ` [${s.decode.join(",")}]` : ""}${s.match === "embedded" ? " (embedded)" : ""}${s.prefix === undefined ? "" : ` (prefix ${JSON.stringify(s.prefix)})`}`;
     case "action":
@@ -747,13 +871,20 @@ function leafAt(doc: unknown, path: string): unknown {
 
 /**
  * Re-read the source from a fresh reader of the bundle and compare it with the
- * value exactly: true only for set-cookie, plain JSON leaves (no decode step)
- * and actions. Decoded or embedded matches stay 推断.
+ * value exactly: true only for set-cookie, a whole response header value
+ * (1.3-B), plain JSON leaves (no decode step) and actions. Decoded or embedded
+ * matches stay 推断.
  */
 function reread(reader: BundleReader, value: string, s: DepsSource): boolean {
   if (s.kind === "set-cookie") {
     const r = reader.requests().find((x) => x.id === s.request);
     return r !== undefined && setCookiePairs(r).some((c) => c.name === s.cookie && c.value === value);
+  }
+  if (s.kind === "response-header") {
+    if (s.match !== "exact" || s.header === undefined) return false;
+    const r = reader.requests().find((x) => x.id === s.request);
+    const want = unwrapFor(value, s);
+    return r !== undefined && want !== null && sourceHeaderLines(r).some((h) => h.name === s.header && h.value === want);
   }
   if (s.kind === "response") {
     if (s.match !== "exact" || (s.decode ?? []).length > 0 || s.path === undefined || s.path.includes(" -> ")) return false;
@@ -764,9 +895,7 @@ function reread(reader: BundleReader, value: string, s: DepsSource): boolean {
     if (doc === null) return false;
     const leaf = leafAt(doc.value, s.path);
     // a prefixed header value (`Bearer <leaf>`): the leaf is what is left without prefix and suffix
-    const pre = s.prefix ?? "";
-    const suf = s.suffix ?? "";
-    const want = pre === "" && suf === "" ? value : value.startsWith(pre) && value.endsWith(suf) && value.length >= pre.length + suf.length ? value.slice(pre.length, value.length - suf.length).trim() : null;
+    const want = unwrapFor(value, s);
     return leaf !== undefined && want !== null && (typeof leaf === "string" ? leaf : JSON.stringify(leaf)).trim() === want;
   }
   if (s.kind === "action") {
@@ -795,7 +924,7 @@ export function sourceGrade(reader: BundleReader, value: string, s: DepsSource |
 
 /**
  * Finding events for `--write-findings`: one per value flow (a set-cookie /
- * response / action source and the inputs it feeds, grouped), and one per
+ * response-header / response / action source and the inputs it feeds, grouped), and one per
  * unresolved input of an xhr / fetch / document request. Claims name
  * requests, inputs and paths, never values.
  */
@@ -808,8 +937,8 @@ export function depsFindings(g: DepsGraph, result: DepsResult): DepsFinding[] {
     const r = g.byId.get(q.id);
     for (const i of g.inputs(q.id)) {
       const p = i.primary;
-      if (p !== null && (p.kind === "set-cookie" || p.kind === "response" || p.kind === "action")) {
-        const k = [p.kind, p.request ?? "", p.path ?? "", p.cookie ?? "", p.action ?? "", i.location, i.name].join("\t");
+      if (p !== null && (p.kind === "set-cookie" || p.kind === "response-header" || p.kind === "response" || p.kind === "action")) {
+        const k = [p.kind, p.request ?? "", p.path ?? "", p.cookie ?? "", p.header ?? "", p.action ?? "", i.location, i.name].join("\t");
         const f = flows.get(k) ?? { source: p, consumers: [] };
         f.consumers.push({ request: q.id, label: inputLabel(i), location: i.location, name: i.name, value: i.value });
         flows.set(k, f);
@@ -833,10 +962,19 @@ export function depsFindings(g: DepsGraph, result: DepsResult): DepsFinding[] {
     if (first === undefined) continue;
     const exact = consumers.every((c) => reread(fresh, c.value, s));
     const decode = (s.decode ?? []).length > 0 ? ` [${(s.decode ?? []).join(",")}]` : "";
-    const from = s.kind === "set-cookie" ? `${s.request ?? ""} set-cookie ${s.cookie ?? ""}` : s.kind === "response" ? `${s.request ?? ""} response ${s.path ?? "(text)"}${decode}` : `action @${s.action ?? ""}`;
+    const from =
+      s.kind === "set-cookie"
+        ? `${s.request ?? ""} set-cookie ${s.cookie ?? ""}`
+        : s.kind === "response-header"
+          ? `${s.request ?? ""} response-header ${s.header ?? ""}`
+          : s.kind === "response"
+            ? `${s.request ?? ""} response ${s.path ?? "(text)"}${decode}`
+            : `action @${s.action ?? ""}`;
     const ids = consumers.map((c) => c.request);
     const shown = ids.slice(0, 10).join(", ") + (ids.length > 10 ? `, … (${ids.length})` : "");
-    const evidence: Record<string, unknown>[] = [s.kind === "action" ? { action: s.action } : { request: s.request, path: s.kind === "set-cookie" ? `set-cookie:${s.cookie ?? ""}` : (s.path ?? "") }];
+    const evidence: Record<string, unknown>[] = [
+      s.kind === "action" ? { action: s.action } : { request: s.request, path: s.kind === "set-cookie" ? `set-cookie:${s.cookie ?? ""}` : s.kind === "response-header" ? `header:${s.header ?? ""}` : (s.path ?? "") },
+    ];
     for (const c of consumers.slice(0, 10)) evidence.push({ request: c.request, path: c.label });
     out.push({
       actor: "ai",

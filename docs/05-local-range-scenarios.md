@@ -583,14 +583,14 @@
   5. `analyze compare B B`：每个请求不与自己配对；没有候选的请求 `match: null`。
 - 单测 `compare`：表单 / multipart / 一边 JSON 一边表单、重复查询参数、空串 / `null` / 缺失三分、`--all-headers`、打分的同分规则、上限 `truncated`。
 
-### s85 header-source（P1；`04` §59；提案，未落地）
-- 靶场（`startHeaderSourceSite`）：`/s85` 一页，按钮「批量」先发 `POST /s85/batch`，响应体 `{"ok":true}`，响应头 `x-trace-no: <每次新生成的 24 位十六进制>`；页面读这个头，再发 `GET /s85/poll?traceNo=<值>` 与头 `x-trace: <值>`。另有 `/s85/redirect` 回 302，`location: /s85/landed?ticket=<16 位随机>`，落地页的脚本把 `ticket` 作为 JSON 体字段发到 `/s85/use`。oracle：靶场发出的头值（`issued`）。
+### s85 header-source（P1；`04` §59；分支 `1.3-b-header-source` 已落地，待作者审）
+- 靶场（`startHeaderSourceSite`）：`/s85` 一页，按钮「批量」先发 `POST /s85/batch`，响应体 `{"ok":true}`，响应头 `x-trace-no: <每次新生成的 24 位十六进制>`；页面读这个头，再发 `GET /s85/poll?traceNo=<值>` 与头 `x-trace: <值>`。另有 `/s85/redirect` 回 302，`location: /s85/landed?ticket=<16 位十六进制随机>`，落地页的脚本把 `ticket` 作为 JSON 体字段发到 `/s85/use`（落地页的 HTML 里没有这个值）。oracle：靶场发出的头值（`issued`、`tickets`）与收回的值（`polls`、`uses`）。
 - 走法与 expected（`test/e2e/v13b.e2e.test.ts`）：
-  1. 录一次「批量」。`analyze deps <包> --request <poll>`：查询参数 `traceNo` 与头 `x-trace` 的 `primary` 都是 `{kind:"response-header", request:<batch>, header:"x-trace-no"}`，不是 `computed-in-page`；`--reveal` 时值等于靶场的 `issued`。
+  1. 录一次「批量」。`analyze deps <包> --request <poll>`：查询参数 `traceNo` 与头 `x-trace` 的 `primary` 都是 `{kind:"response-header", request:<batch>, header:"x-trace-no", match:"exact"}`（`match` 见 `04` §59 的「偏离」），不是 `computed-in-page`；`--reveal` 时 poll 的 URL 里的值等于靶场的 `issued`。
   2. `analyze chain --request <poll>`：`batch` 那一步 `provides` 里有 `response-header x-trace-no`。
-  3. 走一次 `/s85/redirect`：`/s85/use` 的 `ticket` 的来源是 `response-header`、`header:"location"`（值出现在更长的头值里）。
-  4. `replay export-python` 生成的客户端对 `replay serve` 跑通，`poll` 带的值来自 `batch` 响应的头（回放服务器每次给的值与录制相同，所以用 `--order strict` 的报告为零差异作判据）。
-- 单测 `deps`：噪声表里的头不当来源；头与体同值时 `primary` 是头、两者都在；回声规则；`set-cookie` 仍是自己的种类。
+  3. 走一次 `/s85/redirect`：`/s85/use` 的 `ticket` 的来源是 `response-header`、`header:"location"`、`match:"embedded"`（值出现在更长的头值里）。
+  4. `replay export-python` 生成的客户端对 `replay serve` 跑通，`poll` 带的值来自 `batch` 响应的头（`verify_expected.json` 里两个参数的 `derived` 是 `{from:<batch>, as:"text", header:"x-trace-no"}`；回放服务器每次给的值与录制相同，所以用 `--order strict --order-include /s85/batch,/s85/poll` 的报告为零差异作判据：`ok`、`changed` 为空）。
+- 单测 `deps`（`_deps.ts` 的 HEADER 合成包）：噪声表里的头不当来源（`server`、`content-security-policy`）；头与体同值时 `primary` 是头、两者都在；回声规则；`set-cookie` 仍是自己的种类；`Bearer ` 前缀；`location` 里的值（`embedded`）；畸形的头值跳过；`chain` 的 `provides`、`--write-findings` 的 `header:<名字>` 证据与分级。单测 `replay-chain`：`derived` 带 `header`，`location` 里的值用头值里的前后文；对 `replay serve` 跑 `verify()`。
 
 ### s86 dynamic-scripts（P1；`04` §60；提案，未落地）
 - 靶场（`startScriptsSite`）：`/s86` 一页，外链脚本 `/s86/outer.js`。外层脚本把一段每次请求都不同的内层源码（含标记串 `S86_INNER_<nonce>` 与一个留在 `window` 上的函数）用 `eval` 跑一次，再用 `new Function` 跑第二段（标记 `S86_FN_<nonce>`，跑完不留引用），第三段带 `//# sourceURL=s86-named.js`。页面另有一个内联脚本、一个 worker（`/s86/worker.js`，里面也 `eval` 一段），以及按钮「反调试」：循环 200 次 `debugger;` 并把耗时写到页面上。靶场记下每次发出的三段内层源码（`inner`）。oracle：靶场的 `inner` 与各静态脚本的字节。
@@ -693,7 +693,7 @@
 | s81 | page-hung | 未落地 | —（提案，`04` §55 待作者审） | — | — |
 | s82 | os-input | 已落地 | `startOsSite`：`/s82`、`/s82/frame` | v12c | osinput |
 | s84 | request-compare | 已落地 | `startCompareSite`：`/s84`、`/s84/f/list`、`/s84/b/list` | v13a | compare |
-| s85 | header-source | 未落地 | —（提案，`04` §59） | — | — |
+| s85 | header-source | 已落地 | `startHeaderSourceSite`：`/s85`、`/s85/batch`、`/s85/poll`、`/s85/redirect`、`/s85/landed`、`/s85/use` | v13b | deps、replay-chain |
 | s86 | dynamic-scripts | 未落地 | —（提案，`04` §60） | — | — |
 | s87 | host-budget | 未落地 | —（提案，`04` §61） | — | — |
 | s88 | paired-samples | 未落地 | —（提案，`04` §62） | — | — |

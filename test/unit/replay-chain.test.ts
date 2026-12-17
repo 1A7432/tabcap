@@ -15,7 +15,8 @@ import { isRecord } from "../../src/shared/json.ts";
 import { buildBundle, tmp } from "./_analyze.ts";
 import { DepsGraph } from "../../src/analyze/deps.ts";
 import { defaultTarget } from "../../src/analyze/chain.ts";
-import { ACCESS_TOKEN, CSRF, PASSWORD, QUOTED, SIGN_ONE, SIGN_ONE_SIG, USER, buildLogin, buildReport, buildSign, buildToken } from "./_deps.ts";
+import { ACCESS_TOKEN, CSRF, HDR_TOKEN, PASSWORD, QUOTED, SIGN_ONE, SIGN_ONE_SIG, TICKET, TRACE_NO, USER, buildHeaderSource, buildLogin, buildReport, buildSign, buildToken } from "./_deps.ts";
+import { BundleReader } from "../../src/bundle/reader.ts";
 import { SLOW_IO_MS, expectMode } from "./_platform.ts";
 import { need, packageReason, pyCompile, runInPackage, runInPackageAsync, skipWithout, syncPackage } from "./_python.ts";
 import { chain as analyzeChain } from "../../src/analyze/chain.ts";
@@ -425,4 +426,77 @@ describe("export-python --request and derived inputs (0.7-E)", () => {
       srv.stop(true);
     }
   }, 60_000);
+});
+
+// 1.3-B (docs/04 §59, docs/05 s85): a value from an earlier reply's response header. Oracle: the HEADER bundle of _deps.ts
+// (x-trace-no / x-auth-token / x-job-id on the batch reply, the ticket inside the redirect's location).
+describe("export-python, chain mode: values from response headers (1.3-B)", () => {
+  let hdr = "";
+  const id = (reqs: ReturnType<BundleReader["requests"]>, path: string): string => reqs.find((r) => new URL(r.url).pathname === path)?.id ?? "";
+  const ids = { batch: "", poll: "", redirect: "", use: "" };
+  beforeAll(async () => {
+    hdr = await buildHeaderSource(join(root, "header"));
+    const reqs = BundleReader.open(hdr).requests();
+    ids.batch = id(reqs, "/api/batch");
+    ids.poll = id(reqs, "/api/poll");
+    ids.redirect = id(reqs, "/api/redirect");
+    ids.use = id(reqs, "/api/use");
+  }, SLOW_IO_MS);
+  const expected = (out: string) => {
+    const v: unknown = JSON.parse(readFileSync(join(out, "verify_expected.json"), "utf8"));
+    return isRecord(v) && Array.isArray(v["steps"]) ? v["steps"].filter(isRecord) : [];
+  };
+
+  test("the arguments are taken from the producer's reply headers, with the Bearer prefix put back", () => {
+    const out = join(root, "header-poll");
+    const r = exportPython({ bundle: hdr, out, request: ids.poll });
+    expect(r.chain?.steps).toEqual([ids.batch, ids.poll]);
+    const client = readFileSync(join(out, "client.py"), "utf8");
+    expect(client).toContain('("authorization", "Bearer " + authorization),');
+    expect(client).toMatch(new RegExp(`query traceNo: response header x-trace-no of post_api_batch \\(${ids.batch}\\) -> \\w+`));
+    expect(client).toMatch(new RegExp(`header authorization: response header x-auth-token of post_api_batch \\(${ids.batch}\\) with prefix 'Bearer ' -> authorization`));
+    const steps = expected(out);
+    const derived = steps[1]?.["derived"];
+    expect(isRecord(derived) ? Object.values(derived) : []).toEqual(
+      expect.arrayContaining([
+        { from: ids.batch, as: "text", header: "x-trace-no" },
+        { from: ids.batch, as: "text", header: "x-auth-token" },
+        { from: ids.batch, as: "text", header: "x-job-id" },
+      ]),
+    );
+    expect(steps[1]?.["underived"]).toEqual({});
+    // the values are read from the reply at run time: none of them is in client.py
+    for (const v of [TRACE_NO, HDR_TOKEN]) expect(client.includes(v)).toBe(false);
+    expect(pyCompile(["client.py", "conftest.py", "test_replay.py"].map((f) => join(out, f)))).toBeNull();
+  });
+
+  test("a value inside a longer header value (location): derived by the recorded text around it in that header", () => {
+    const out = join(root, "header-use");
+    const r = exportPython({ bundle: hdr, out, request: ids.use });
+    expect(r.chain?.steps).toEqual([ids.redirect, ids.use]);
+    const d = expected(out)[1]?.["derived"];
+    const ticket = isRecord(d) ? d["ticket"] : null;
+    if (!isRecord(ticket) || !isRecord(ticket["text"])) throw new Error(`no derived ticket: ${JSON.stringify(d)}`);
+    expect([ticket["from"], ticket["as"], ticket["header"], ticket["path"]]).toEqual([ids.redirect, "text", "location", undefined]);
+    const location = `/landed?ticket=${TICKET}`;
+    expect(location.startsWith(String(ticket["text"]["before"]), location.indexOf(TICKET) - String(ticket["text"]["before"]).length)).toBe(true);
+    expect(String(ticket["text"]["before"]).length).toBeGreaterThan(0);
+    expect(ticket["text"]["after"]).toBe("");
+  });
+
+  test.skipIf(SKIP_PY)("verify() replays both chains against replay serve, the header values taken from the replies", async () => {
+    for (const [name, target] of [["header-poll-run", ids.poll], ["header-use-run", ids.use]] as const) {
+      const out = join(root, name);
+      expect((await run(["replay", "export-python", hdr, "-o", out, "--request", target])).code).toBe(0);
+      ready(out);
+      const s = await serve(hdr);
+      try {
+        const v = py(["python", "client.py", "verify", "--base-url", s.url], out, {});
+        expect([name, v.code, v.err]).toEqual([name, 0, ""]);
+        expect(v.out).toContain("verify: 2 step(s), 2 pass, 0 fail");
+      } finally {
+        await s.stop();
+      }
+    }
+  }, 90_000);
 });

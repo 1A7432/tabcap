@@ -426,7 +426,7 @@
 - **`finding.evidence`** 的联合类型加 `{console: seq}`。
 - **looks-signature** 按字面：hex 或 base64 字符集且长度 32 / 40 / 64 / 128，与 looks-random 互斥。0.7-E（按实现定案，作者 2026-10-21 批量签收）：形如业务编号的值不算——全是数字、前面最多 4 个字母、字母与数字之间最多一个 `-` / `_`（`^[A-Za-z]{0,4}[-_]?\d+$`，如 `AB` + 30 位数字）；真实站点把这样的长编号当成了签名【实测：上手验收，站点匿名】。looks-random 未改。
 - **无值的 query 键（0.7-E）**：`?queryList&id=1` 里没有 `=` 的 `queryList` 不是参数（它在 URL 里点名方法或视图，没有值）：`analyze diff` / `deps` / `chain` 都不把它当输入，`replay export-python` 把它原样留在 URL 字面量里（生成的 `_send` 在 URL 已带 query 时把参数接在后面，不让 httpx 改写成 `queryList=`）。【实测 单测 `test/unit/diff.test.ts`、`test/unit/replay-chain.test.ts`】
-- **`analyze deps` 的类（0.6-E 补，10-16 作者定；表与值形状按实现定案，作者 2026-10-21 批量签收）**：有来源的类 = 来源种类（`set-cookie` > `response` > `action` > `request` > `constant` > `timestamp`）；没有来源时按顺序判：cookie 是 `unrecorded`；**`caller-input`**（调用方自己选的值）= 不是 cookie、没有 `looks-signature` / `looks-random` 提示、名字不敏感（§8 的名字规则与头规则），且名字在下表里，或这组请求录到的每个值都是「普通值」（< 6 位的数字、`true` / `false`、`yyyy-mm[-dd]` 或 `yyyy/mm[/dd]` 日期（可带 `Thh:mm[:ss]`）、一个 ≤ 24 字符的单词：字母开头，只含字母、`_`、`-`）；其余 `computed-in-page`。名字表（比较时转小写、去掉 `_` `-` `.`，去掉 `[n]`）：`page pageno pagenum pageindex pagesize perpage size limit offset count from to since until startdate enddate date period interval year month week day groupby sort sortby order orderby q query keyword search lang locale`。`caller-input` 不进 `unresolved`、不写 finding；`analyze chain` 把它列在 `inputs`（不在 `todo`）；`analyze chain` 的默认目标「最后一条有数据的 xhr / fetch / document」指**开始时间最晚**的那条（`timing.start`，没有就用 `mono`；事件顺序只在并列或缺时间时兜底；0.6-E：请求编号在响应写入时才分配，登录 POST 可能排在数据请求之后）；`replay export-python` 的链模式把它生成为普通参数、默认值是录到的第一个样本的值（JSON 叶子保留类型），没有 TODO。
+- **`analyze deps` 的类（0.6-E 补，10-16 作者定；表与值形状按实现定案，作者 2026-10-21 批量签收）**：有来源的类 = 来源种类（`set-cookie` > `response-header` > `response` > `action` > `request` > `constant` > `timestamp`；`response-header` 是 1.3-B 加的，§59）；没有来源时按顺序判：cookie 是 `unrecorded`；**`caller-input`**（调用方自己选的值）= 不是 cookie、没有 `looks-signature` / `looks-random` 提示、名字不敏感（§8 的名字规则与头规则），且名字在下表里，或这组请求录到的每个值都是「普通值」（< 6 位的数字、`true` / `false`、`yyyy-mm[-dd]` 或 `yyyy/mm[/dd]` 日期（可带 `Thh:mm[:ss]`）、一个 ≤ 24 字符的单词：字母开头，只含字母、`_`、`-`）；其余 `computed-in-page`。名字表（比较时转小写、去掉 `_` `-` `.`，去掉 `[n]`）：`page pageno pagenum pageindex pagesize perpage size limit offset count from to since until startdate enddate date period interval year month week day groupby sort sortby order orderby q query keyword search lang locale`。`caller-input` 不进 `unresolved`、不写 finding；`analyze chain` 把它列在 `inputs`（不在 `todo`）；`analyze chain` 的默认目标「最后一条有数据的 xhr / fetch / document」指**开始时间最晚**的那条（`timing.start`，没有就用 `mono`；事件顺序只在并列或缺时间时兜底；0.6-E：请求编号在响应写入时才分配，登录 POST 可能排在数据请求之后）；`replay export-python` 的链模式把它生成为普通参数、默认值是录到的第一个样本的值（JSON 叶子保留类型），没有 TODO。
 - **带前缀的头值（0.6-E）**：`x-*` / `authorization` 头的值与响应叶子直接比不上时，去掉开头的 `Bearer ` / `Basic ` / `Token ` / `JWT `（大小写不限，后跟空格或制表符）和成对的首尾引号（`"` 或 `'`）再比；这样的来源多 `prefix`（去掉的开头，含引号）与 `suffix`（去掉的结尾引号，没有时不写），`analyze chain` 的 `provides` 同样带上。`--write-findings` 去掉前后缀后复读叶子，一致记「实测」。`export-python` 的参数是去掉前后缀的值，发送时拼回（`"Bearer " + authorization`），`verify()` 照旧从上一步答复的路径取。
 - **`export-python` 的请求头（0.6-E）**：默认只发 `content-type`、`authorization`、非 Chrome 默认值的 `accept`（默认值 = `*/*`、导航的 `text/html,application/xhtml+xml,…`、图片的 `image/avif,…`、样式的 `text/css,*/*;q=0.1`）、源与请求不同的 `referer`，以及不在浏览器默认头表（§8.2 `session export` 的那张：禁止请求头、`sec-*`、客户端提示、缓存与条件请求头等）里的头；被去掉的头也不生成参数。`--browser-headers` 照录到的全部发送（0.6-E 之前的行为）。
 - **链的默认目标（0.6-E 定规则，0.6-C 统一）**：`analyze chain` 不给 `--request` 时，与 `replay export-python` 的链模式用**同一条规则**（`src/analyze/chain.ts` `latestTarget`）：有数据的 xhr / fetch / document 请求（2xx、录到非空正文）里**开始时间最晚**的那条（`timing.start`，没有用 `mono`；事件顺序只在开始时间相同或缺失时兜底），都没有就取这几类里有响应、开始最晚的。`export-python` 只在 `--include` / `--exclude` 选中的请求里挑；事件顺序与开始时间相反时两者选同一条（`test/unit/replay-chain.test.ts`）。0.7-E：`export-python --request r-N` 与 `analyze chain --request` 同义（隐含链模式；目标不在导出的请求里时 `not-found` 并说原因，与 `--no-chain` 同用是用法错误）。
@@ -482,7 +482,7 @@
 - `dossier.json` 顶层：`{schema, bundle, session, generatedAt(epoch ms), page:{url,title,source:"live"|"recorded-document"|"none",request?}, stack:[…], channels:[…], coverage:{ratio,total,found,unmatched,capped}, cookies:[…], protection:[…], grades:{…}, notes:[…], warnings:[…]}`。`notes` 放「只识别、不绕过」那句，`warnings` 放包未结束、无当前页面等。
 - `stack`：`{source:"adapter", name, category, confidence, evidence, grade}`（当前页面上每个适配器的 detect 结果，离线没有）、`{source:"header", marker, value, hint, request, requests, grade}`（值照录，截 200 字符）、`{source:"cookie", marker, name, hint, request, grade}`（只有名字，从不写 cookie 值）；全部【推断】。
 - `channels`：`{method, template, type, body:"json"|"html"|"fragment"|"text"|"binary"|"ws"|"sse", count, first:"r-N", status:[…], unreadByPage:<条数>, decode:[find 步骤名], tokens}`，按首条请求的 seq 排。
-- `cookies`：`{name, carrier:"cookie"|"header"|"query"|"body", origin, setBy:[r-N…], lifetime:{kind:"session"}|{kind:"persistent",expires}|null, flags:{httpOnly,secure,sameSite}|null, role, requiredBy:[{request,input,via,grade}]}`；`origin` 为 `{kind:"set-cookie",request}` / `{kind:"session-start"}` / `{kind:"unrecorded"}`，非 cookie 的 csrf 输入为 `{kind:"deps", class, request?, path?, cookie?, grade}`。
+- `cookies`：`{name, carrier:"cookie"|"header"|"query"|"body", origin, setBy:[r-N…], lifetime:{kind:"session"}|{kind:"persistent",expires}|null, flags:{httpOnly,secure,sameSite}|null, role, requiredBy:[{request,input,via,grade}]}`；`origin` 为 `{kind:"set-cookie",request}` / `{kind:"session-start"}` / `{kind:"unrecorded"}`，非 cookie 的 csrf 输入为 `{kind:"deps", class, request?, path?, cookie?, header?, grade}`（`header` 是 1.3-B 的 `response-header` 来源的头名，§59）。
 - `protection`：`{source:"guard", kind, request, url, status, handedToHuman:{question,screenshot}|null, resumedBy, grade:"实测"}`、`{source:"response", signal, label, name, count, requests, grade:"推断"}`（只有头名字，不写值）；0.8-A 起另有 `{source:"family", family, name, vendor, category, confidence, layers, matched, combination, grade:"推断"}`（§41.2，排在最前），`cf-mitigated` / `x-amzn-waf-action` / `x-datadome` 三条从 response 信号移进家族规则。0.8-A 顶层加 `fingerprinting:[{technique, family, apis, callers:[{url, count}], attributedTo}]`，`grades.protection` 加 `family:"推断"`。
 
 ## 23. 0.4-I 按实现定案（10-16，作者 2026-10-21 批量签收）
@@ -1711,7 +1711,7 @@ suspect 与窗口（D3）：finished 响应、无 `decoded` 视图、body 过 `f
 - 补充：值先按 `analyze diff` 的名字规则打码、再截到 64 字符；JSON 路径名用同一条规则（`$.password` 之类）。`--text` 用 `JSON.stringify` 打印值，空串显示为 `""`。
 - 补充：没有 `--a` 时，`<a>` 是 `tabcap record` 的包（`manifest.capture.via` 为 `record`）或没有一条 document / xhr / fetch 请求时，比全部请求；`<b>` 的候选同理，并且必须有响应状态。
 
-## 59. 1.3-B `deps` 的来源覆盖响应头（12-17 作者定「做」；下列设计由主循环写、未逐条审，字段与细节按实现定案）
+## 59. 1.3-B `deps` 的来源覆盖响应头（12-17 作者定「做」；下列设计由主循环写、未逐条审，字段与细节按实现定案；已在分支 `1.3-b-header-source` 实现，待作者审）
 
 来源：同一份反馈。批量下载的关键值在上一个响应的**响应头**里，下一步轮询要带它；`analyze deps` 只在 `set-cookie` 与响应体里找来源【实测：读 `src/analyze/deps.ts`】，这种值会落到 `computed-in-page`，是错的结论。
 
@@ -1730,6 +1730,17 @@ suspect 与窗口（D3）：finished 响应、无 `decoded` 视图、body 过 `f
 - `replay export-python`：生成的客户端里，来自响应头的值从 `resp.headers[...]` 取（现在只会从 cookie jar 与响应体取）。
 - `--write-findings`：证据的 `path` 写 `header:<name>`。
 - schema 名仍是 `tabcap-deps/0`、`tabcap-chain/0`：只多一个枚举值，没有删改字段。
+- 也跟着变的（实现时补）：`edges[].kind` 多 `response-header`，`from` 带 `header`；`analyze deps --text` 写 `<r-N> response-header <名字>`（头值里的写 `(embedded)`）；`analyze recon` 里非 cookie 的 csrf 输入的 `origin` 多可选的 `header`（§22 `cookies` 那条）。
+
+### 59.4 实现记录（1.3-B，待作者审）
+
+- 噪声表在 `src/analyze/deps.ts` 的 `NOISE_HEADERS` / `NOISE_HEADER_PREFIXES`，与 59.1 的表逐项相同，另加 `set-cookie` 本身；名字一律转小写比较；空名字、`:` 开头的伪头、空值、非字符串的值跳过（外部输入，不报错）。同一个头的多个值与 CDP 用 `\n` 连起来的多行逐行比。
+- 时间与回声规则照 59.1：头的可用时刻与 `set-cookie` 相同（`timing.responseStart`，没有时用结束时刻），值在任何响应带它之前就被发出过时不算来自那个响应；一个请求不当自己的来源。
+- 证据级别：`--write-findings` 时整值相等（去掉 `Bearer ` 等前缀 / 引号后）且能从包里重读到同名头的同一个值是【实测】，头值里的（`embedded`）是【推断】。
+- 已有测试的预期没有因优先级变化而改：实现后全量单测与 `v04a`、`v06e` 等回归 e2e 不改预期照旧通过【实测】。
+- 偏离：59.1 写来源是 `{kind:"response-header", request, header}`；实现多一个 `match: "exact" | "embedded"`（整值相等 / 在更长的头值里），与 `response` 来源同名同义。理由：`--write-findings` 的分级（只有整值相等是【实测】）与 `replay export-python` 的 `verify()`（整值直接取，头值里的要按前后文切）都要靠它分辨；`05` s85 的预期相应写上了 `match`。
+- 偏离：59.1 写「长度 ≥ 8 的有辨识度的值出现在更长的头值里也算」；实现取保守读法：值必须是头值里的一个完整记号（与响应体文本的规则同一套切分：`[A-Za-z0-9._~+/=-]+` 或以 `.` 相连的 `[A-Za-z0-9_~-]+`），不做任意子串匹配，也不做百分号解码（`location` 里被编码过的值不认）。理由：任意子串会把短的十六进制 / 数字串误认成来源；不解码与 59.1「不做解码链」一致。
+- 偏离：59.2 写「生成的客户端里，来自响应头的值从 `resp.headers[...]` 取」；实现与响应体来源的做法一致（0.7-E）：生成的函数把它当参数，由调用方或 `verify()` 从上一步的答复里取；`verify_expected.json` 的 `derived` 多 `header`（整值时只有 `header`，头值里的另带 `text` 前后文），`_verify.py` 用 httpx 的 `headers.get_list(<名字>)` 读（多个值以 `\n` 相连）。理由：让生成的函数自己去读上一步的答复会改变 0.7-E 定下的函数形状（每个请求一个独立函数），超出本格。
 
 ### 59.3 不做（留给作者定）
 

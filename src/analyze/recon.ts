@@ -186,7 +186,7 @@ export type CookieOrigin =
   | { kind: "session-start" }
   | { kind: "unrecorded" }
   /** Non-cookie inputs (csrf role): where analyze deps says the value came from. */
-  | { kind: "deps"; class: DepsClass; request?: string; path?: string; cookie?: string; grade: Grade };
+  | { kind: "deps"; class: DepsClass; request?: string; path?: string; cookie?: string; header?: string; grade: Grade };
 
 export type RequiredBy = { request: string; input: string; via: DepsClass; grade: Grade };
 
@@ -695,6 +695,7 @@ function classifyCookies(reader: BundleReader, graph: DepsGraph): CookieEntry[] 
       ...(p?.request === undefined ? {} : { request: p.request }),
       ...(p?.path === undefined ? {} : { path: p.path }),
       ...(p?.cookie === undefined ? {} : { cookie: p.cookie }),
+      ...(p?.header === undefined ? {} : { header: p.header }),
       grade: sourceGrade(reader, c.first.value, p),
     };
     out.push({ name: c.name, carrier: c.location, origin, setBy: [], lifetime: null, flags: null, role: "csrf", requiredBy: c.users.slice(0, MAX_REQUIRED_BY) });
@@ -795,7 +796,7 @@ function originText(o: CookieOrigin): string {
   if (o.kind === "set-cookie") return `set-cookie ${o.request}`;
   if (o.kind === "session-start") return "present at session start";
   if (o.kind === "unrecorded") return "unrecorded";
-  const parts = [o.class, o.request, o.path, o.cookie === undefined ? undefined : `cookie ${o.cookie}`].filter((x): x is string => x !== undefined);
+  const parts = [o.class, o.request, o.path, o.cookie === undefined ? undefined : `cookie ${o.cookie}`, o.header === undefined ? undefined : `header ${o.header}`].filter((x): x is string => x !== undefined);
   return `${parts.join(" ")} (${o.grade})`;
 }
 
