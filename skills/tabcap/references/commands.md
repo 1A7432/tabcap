@@ -310,7 +310,7 @@ Example: `tabcap tab close t2`
 
 ### `tabcap navigate`
 
-load a URL in the session's tab (opens a background tab if needed), wait until ready and the DOM is quiet → tab, url, title, readyState, nav, status (the HTTP status of the main document the tab shows, the last hop of a redirect; null for about:blank and error pages)
+load a URL in the session's tab (opens a background tab if needed), wait until ready and the DOM is quiet → tab, url, title, readyState, nav, status (the HTTP status of the main document the tab shows, the last hop of a redirect; null for about:blank and error pages); budget {name, limit, used, remaining, windowS, until} when a config.json budgets entry matches the URL (budgets when several; budgetNote when the session is not recording, so nothing was counted); refused with guard.budget once one is used up
 
 ```
 tabcap navigate <url> [--session name] [--timeout ms] [--tab t2] [--new-tab] [--no-wait] [--wait dom|requests]
@@ -327,7 +327,7 @@ Example: `tabcap navigate http://127.0.0.1:8080/ --session example`
 
 ### `tabcap go`
 
-history back / forward, waits until ready and the DOM is quiet; the answer has status of the document it lands on
+history back / forward, waits until ready and the DOM is quiet; the answer has status of the document it lands on, and budget / budgetNote like navigate
 
 ```
 tabcap go back|forward [--session name] [--timeout ms] [--tab t2] [--no-wait]
@@ -342,7 +342,7 @@ Example: `tabcap go back`
 
 ### `tabcap reload`
 
-reload the current tab, waits until ready and the DOM is quiet; the answer has status of the reloaded document
+reload the current tab, waits until ready and the DOM is quiet; the answer has status of the reloaded document, and budget / budgetNote like navigate
 
 ```
 tabcap reload [--session name] [--timeout ms] [--tab t2] [--ignore-cache] [--no-wait]
@@ -878,7 +878,7 @@ Example: `tabcap download wait --url /export.csv --timeout 60000`
 
 ### `tabcap fetch`
 
-send via the logged-in tab; the session's tab sends the request (the page's own fetch with its cookies, in a tabcap isolated world) and it is recorded (needs net start): fetchId c-N:f-K on the request event, per-host pacing (config.json fetch.minIntervalMs, default 3000 ms between requests), stop rules → {id, fetchId, status, statusText, mime, bytes, headers, body (text ≤ 8 KB) | bodyFile, timing, waitedMs, decoded?, like?, auth?}
+send via the logged-in tab; the session's tab sends the request (the page's own fetch with its cookies, in a tabcap isolated world) and it is recorded (needs net start): fetchId c-N:f-K on the request event, per-host pacing (config.json fetch.minIntervalMs, default 3000 ms between requests), stop rules, host budgets (config.json budgets: refused with guard.budget before anything is sent once one is used up) → {id, fetchId, status, statusText, mime, bytes, headers, body (text ≤ 8 KB) | bodyFile, timing, waitedMs, decoded?, like?, auth?, budget? {name, limit, used, remaining, windowS, until} (budgets when several match)}
 
 ```
 tabcap fetch [<url>] [--session name] [--timeout ms] [--tab t2] [--like r-N] [--query k=v]... [--header-from-storage 'Name=Bearer {local:key}']... [--method M] [--header k:v]... [--body text|@file] [--json text|@file] [--form k=v]... [--credentials include|same-origin|omit] [--stop-on rule]... [--end-on rule]... [--out file] [--raw] [--batch file.jsonl] [--reveal]
@@ -1419,7 +1419,7 @@ Example: `tabcap schema --json`
 
 ### `tabcap status`
 
-everything at once: daemon, browser, sessions (site, recording, waiting, trace, fetch stops), plugins, and conflicts with the next command
+everything at once: daemon, browser, sessions (site, recording, waiting, trace, fetch stops), plugins, host budgets (used / remaining, when config.json has budgets), and conflicts with the next command
 
 ```
 tabcap status [--text]
