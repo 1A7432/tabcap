@@ -2,7 +2,7 @@
 
 English | [中文](CHANGELOG.zh-CN.md)
 
-## Unreleased
+## 1.2.0 (2026-12-18)
 
 ### Five items from a field report (2026-12-17; docs/04 §58–§62)
 
@@ -11,6 +11,7 @@ English | [中文](CHANGELOG.zh-CN.md)
 - **New commands `tabcap scripts start | stop | list | save`** (§60, diagnostics group): every script a session's tabs parse — `eval`, `new Function`, inline and worker scripts included — recorded as `script` events with the source in the bundle, and written to a directory by `save`. `save` without `start` is a snapshot of the scripts still alive. The CDP Debugger domain is on while it runs (shown as `instrumentation: ["debugger"]`); page `debugger;` statements are skipped, and trace mode and `scripts` share the domain without turning each other off. Nothing is analysed or solved. Range scenario s86.
 - **Host request budgets** (§61): `config.json` `budgets: [{name, host, path?, method?, limit, windowS?, minIntervalMs?}]` count the recorded `document` / `xhr` / `fetch` requests to a host in a sliding window, over all sessions, kept across daemon restarts (store schema 4: a new table, nothing else changes). When one is used up, `tabcap fetch`, `navigate` / `reload` / `go` to a matching URL and the page-acting commands on that host are refused with `guard.budget` before anything is sent; `fetch` and navigation answers carry `budget {name, limit, used, remaining, windowS, until}`, `tabcap status` a `budgets` section. The per-account `pool.budget` is unchanged. Range scenario s87.
 - **New command `tabcap bundle export samples <bundle>… --cookie <name>[,…] --out <dir>`** and **guide `paired-samples`** (§62): one directory per challenge round — the challenge page as served, the scripts of its navigation (recorded responses, the eval'd ones when `scripts start` was on), the named cookies with who sent them first and whether the server or a script set them. The answer has names, lengths and sha256 only. Collecting is the existing commands, one recording per round. Range scenario s88.
+- Development: `bun test` preloads `test/setup.ts`, which gives every run its own `$TABCAP_HOME` unless one is set, so a test can no longer open (or migrate) the developer's real store.
 
 ## 1.1.0 (2026-11-13)
 
