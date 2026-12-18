@@ -56,7 +56,10 @@ const tmp = (p: string) => {
   roots.push(d);
   return d;
 };
+// Stores the daemon-flow tests leave open: closed before their directory goes (Windows refuses to remove an open file).
+const opened: Store[] = [];
 afterEach(() => {
+  for (const s of opened.splice(0)) s.close();
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
 });
 
@@ -411,6 +414,7 @@ async function budgetHome(config: Record<string, unknown>) {
   writeFileSync(p.configFile, JSON.stringify(config));
   const d = new Daemon(p);
   d.store = Store.open(p.config);
+  opened.push(d.store);
   let now = T0;
   d.budgetClock = () => now;
   const fb = fakeBrowser(ORIGIN, () => ({ status: 200, body: '{"rows":[]}' }));

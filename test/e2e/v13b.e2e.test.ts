@@ -46,9 +46,14 @@ function inputOf(deps: Record<string, unknown>, id: string, location: string, na
 
 const pathOf = (url: string): string => new URL(url).pathname;
 
-/** `replay serve --order strict` on a free port until SIGTERM; stop() answers the order report of the stop envelope. */
+/**
+ * `replay serve --order strict` on a free port; stop() answers the order report of the stop envelope.
+ * SIGTERM ends it, except on Windows, where a kill leaves no envelope: there it runs its `--once`
+ * seconds out (the client is done long before) and stop() waits for that.
+ */
+const WIN = process.platform === "win32";
 async function serveStrict(bundle: string, include: string): Promise<{ url: string; stop: () => Promise<Record<string, unknown>> }> {
-  const proc = Bun.spawn(["bun", MAIN, "replay", "serve", bundle, "--port", "0", "--once", "120", "--json", "--order", "strict", "--order-include", include], { env: { ...process.env, TABCAP_HOME: home }, stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(["bun", MAIN, "replay", "serve", bundle, "--port", "0", "--once", WIN ? "30" : "120", "--json", "--order", "strict", "--order-include", include], { env: { ...process.env, TABCAP_HOME: home }, stdout: "pipe", stderr: "pipe" });
   const reader = proc.stdout.getReader();
   const dec = new TextDecoder();
   let buf = "";
@@ -61,7 +66,7 @@ async function serveStrict(bundle: string, include: string): Promise<{ url: stri
   return {
     url: s(rec(rec(first)["data"])["url"]),
     stop: async () => {
-      proc.kill("SIGTERM");
+      if (!WIN) proc.kill("SIGTERM");
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
