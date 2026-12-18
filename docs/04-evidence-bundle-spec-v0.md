@@ -1856,6 +1856,7 @@ suspect 与窗口（D3）：finished 响应、无 `decoded` 视图、body 过 `f
 - `guard` 事件：`{event:"budget", site:null, account:null, detail:{rule:"host-budget", budget, used, limit, windowS, decision, action?, request?}}`；`limit-reached` 在使用量恰到 `limit` 的那一次写（fetch 在准入时写、无 `request`；页面请求带 `request`），`over` 每个超出的请求一条（带 `request`），`refused` 每次拒绝一条（带 `action`），写进发出 / 被拒命令所在会话的录制（没在录制就不写）。
 - 拒绝的 `next`：`Wait until <ISO 时刻>, when the <windowS> s window frees a request, or ask the human whether to go on; nothing was sent.`，不提 `config.json`。
 - `status`：`budgets` 每行 `{name, limit, used, remaining, windowS, until, host, path, method}`；守护进程没在跑时 CLI 自己读库（库文件存在时）。`--text` 每个预算一行。
+- 命令摘要（12-18 作者定「按推荐来」）：`fetch`、`navigate`、`reload`、`go`、`status` 的 summary 写明 `budget` / `budgets` / `budgetNote` 与 `guard.budget`，`tabcap schema --json`、MCP 工具描述与 `references/commands.md` 随之更新（只改摘要文字，没有新参数）。
 - 库：`Store.open` 加 `PRAGMA busy_timeout = 2000`（守护进程与 `replay check --live` 同时写时等一下而不是失败；丢一次计数等于多放一个请求）。
 
 ## 62. 1.3-E 成对样本 `bundle export samples`（12-17 作者定「做」；导出已实现，分支 `1.3-e-samples`，下文按实现修订，待作者审）
