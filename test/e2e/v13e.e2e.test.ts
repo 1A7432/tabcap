@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { S88_OK, startSamplesSite, type SamplesSite } from "./site.ts";
+import { S88_OK, startSamplesSite, type SamplesRound, type SamplesSite } from "./site.ts";
 import { cliFor, rec, recs, s } from "./_cli.ts";
 import { removeHome } from "./_daemon.ts";
 
@@ -17,22 +17,24 @@ let home = "";
 let work = "";
 let site: SamplesSite;
 const bundles: string[] = [];
+/** The range's record of the rounds in `bundles`, in the same order. */
+const wanted: SamplesRound[] = [];
 const { tabcap, ok } = cliFor(() => home);
 const read = (...p: string[]): string => readFileSync(join(...p), "utf8");
 const readJson = (...p: string[]): Record<string, unknown> => rec(JSON.parse(read(...p)));
 
 /** One recording of one round: a new session, the challenge, the reload, the page behind it. */
-async function recordRound(session: string, withScripts: boolean): Promise<string> {
+async function recordRound(session: string, withScripts: boolean): Promise<{ bundle: string; gone: number }> {
   const S = ["--session", session];
   const bundle = s((await ok("net", "start", ...S))["bundle"]);
   if (withScripts) await ok("scripts", "start", ...S);
   await ok("navigate", `${site.origin}/s88/`, ...S);
   await ok("wait", "--text", S88_OK, ...S);
-  if (withScripts) await ok("scripts", "stop", ...S);
+  const stopped = withScripts ? await ok("scripts", "stop", ...S) : {};
   await ok("net", "stop", ...S);
   await ok("session", "stop", session);
   site.expire();
-  return bundle;
+  return { bundle, gone: typeof stopped["gone"] === "number" ? stopped["gone"] : 0 };
 }
 
 describe.skipIf(!enabled)("docs/04 §62 paired samples L2 (s88)", () => {
@@ -42,7 +44,23 @@ describe.skipIf(!enabled)("docs/04 §62 paired samples L2 (s88)", () => {
     site = startSamplesSite();
     await ok("daemon", "start");
     await ok("browser", "start", "--proxy", "none", "--executable-path", CHROME);
-    for (const name of ["s88a", "s88b", "s88c"]) bundles.push(await recordRound(name, true));
+    // The page reloads the moment its script has run. A source `scripts` asks for can lose that race
+    // (`gone`, docs/04 §60.2: seen on a loaded Linux runner, one round in a shard run); such a recording
+    // says so itself and the round is recorded again, as the guide tells its reader to (§62.2).
+    for (const name of ["s88a", "s88b", "s88c"]) {
+      for (let attempt = 1; ; attempt++) {
+        const r = await recordRound(`${name}${attempt}`, true);
+        const round = site.rounds[site.rounds.length - 1];
+        if (round === undefined) throw new Error("the range saw no round");
+        if (r.gone === 0) {
+          bundles.push(r.bundle);
+          wanted.push(round);
+          break;
+        }
+        console.warn(`[v13e] ${name} attempt ${attempt}: ${r.gone} script source(s) gone before they were read; recording the round again`);
+        if (attempt === 3) throw new Error(`${name}: script sources gone in 3 recordings in a row`);
+      }
+    }
   }, 120_000);
 
   afterAll(async () => {
@@ -53,12 +71,12 @@ describe.skipIf(!enabled)("docs/04 §62 paired samples L2 (s88)", () => {
   });
 
   test("1. three recordings give three rounds: the 412 page, the outer and the inner script, the computed cookie", async () => {
-    expect(site.rounds.length).toBe(3);
+    expect(wanted.length).toBe(3);
     const out = join(work, "samples");
     const a = await ok("bundle", "export", "samples", ...bundles, "--cookie", "s88t,s88s", "--out", out);
     expect(a["rounds"]).toBe(3);
     for (let i = 0; i < 3; i++) {
-      const want = site.rounds[i];
+      const want = wanted[i];
       if (want === undefined) throw new Error("no such round");
       const dir = join(out, String(i + 1));
       expect(read(dir, "challenge.html")).toBe(want.page);
@@ -89,8 +107,8 @@ describe.skipIf(!enabled)("docs/04 §62 paired samples L2 (s88)", () => {
   });
 
   test("3. a round recorded without `scripts start`: everything but the dynamic script", async () => {
-    const bundle = await recordRound("s88d", false);
-    const want = site.rounds[3];
+    const { bundle } = await recordRound("s88d", false);
+    const want = site.rounds[site.rounds.length - 1];
     if (want === undefined) throw new Error("no fourth round");
     const out = join(work, "samples-3");
     const a = await ok("bundle", "export", "samples", bundle, "--cookie", "s88t", "--out", out);

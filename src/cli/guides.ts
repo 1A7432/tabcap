@@ -199,6 +199,7 @@ export const GUIDES: readonly Guide[] = [
       "Rounds across time windows (a value that rotates every few hours shows only then) are separate recordings: repeat the steps later and export all bundles together; the loop and its schedule are the caller's.",
       "Every round sends real requests to the site: a host budget (config.json `budgets`) counts and refuses them like any other; never work around a `guard.budget`.",
       "`scripts start` after the navigation only sees scripts still alive (`tabcap scripts save --out ./alive --session round1` says mode snapshot); code that ran once and was collected is gone.",
+      "A page that reloads the moment its script ran can be faster than `scripts`: `tabcap scripts stop --session round1` then answers `gone` above 0 (those rows have no source). Record that round again.",
       "The answer of `bundle export samples` has names, lengths and sha256 only; the files hold the recorded cookie values: never print, commit or share them.",
       "Without `scripts start` the round still exports (meta.json `dynamicScripts: \"not-recorded\"`); nothing is parsed, run or compared, and tabcap ships no solver.",
     ],
